@@ -77,6 +77,10 @@ closed on the 6.6.14 bump.
     entry left `check-heap-globals.sh`'s `SCOPE_EXEMPT`.
   - **Suites**: every suite on x86_64, aarch64 (qemu) and Windows PE (wine) for the first time; three aarch64 rows that
     differ there differ on 3.5.0 under 6.7.18 too. The counts are in `docs/guides/testing.md`.
+  - **The `_cr` tier is what hisab calls** (3.6.0's third part). Cost a call, plain → `_cr`, ns: sin 20 → 73, cos 20 → 70, both
+    43 → 88 by `sincos`, exp 16 → 25, ln 23 → 44, log2 25 → 69, pow 127 → 99, hypot 8 → 117, atan2 53 → 80, atan 45 → 80,
+    acos 66 → 92. `sinh` and `cosh` have no `_cr` form (ganita's G-6, its 1.7.x line): measure and switch when they do.
+    [measured: scratch p3/cost.cyr, best of 3 runs of 7, one core, 2026-12-20]
   - **Caps** unchanged in value; their lines moved (table above).
   - **Closed upstream**: both open ganita filings (repros 2 → 0 and 6 → 0).
   - **Performance: hisab is a third faster.** The same 3.5.0 source under 6.7.18 and 6.7.24, four interleaved rounds on one

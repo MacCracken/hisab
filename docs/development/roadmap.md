@@ -31,11 +31,11 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16498** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2203, edge_cases 2044, abuse 2759.
-- Constant gate **572/572** (41 skipped), read exactly: hex enum members, function-local constants and
-  one-value expression comments included (floors: population 613, verified 572, enum members 156,
-  globals 309).
+- Suite **16525** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2234, edge_cases 2040, abuse 2759.
+- Constant gate **571/571** (41 skipped), read exactly: hex enum members, function-local constants and
+  one-value expression comments included (floors: population 612, verified 571, enum members 156,
+  globals 307).
 - Public surface **729** declarations (887 gate probes; all 1692 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
 - **505** benchmarks.
@@ -125,14 +125,53 @@ before believing a row in either direction, including a row that says something 
 ### **[3.6.0]** — the toolchain, ganita's correctly rounded tier, and the open issues
 
 The maintainer's scope, 2026-12-20: hisab-mimamsa's port gate (H1 to H5 of §5 of its port plan), and every open file in
-`issues/`. It takes the number because it breaks the API. Rows leave here as they land.
+`issues/`, those other repositories filed on that day included. It takes the number because it breaks the API. Rows leave
+here as they land: H1 (the pin), H2 (a build with no warnings), H3 (the correctly rounded tier) and ranga's colour names
+have.
 
-- **H3, the `_cr` tier** at all 182 transcendental call sites but `sinh` / `cosh`, which have no `_cr` form. The bundle's
-  floor, 6.7.22 since the release's second part, already has every function it needs. [measured: scratch recount of src/ call sites, comments and strings stripped, 2026-12-20]
-- **H4, `cx_mul_into`, `cx_div_into`, `cx_scale_into`** (`D011`'s scalar half). **H5, `num_rk4_steps`**: n compensated steps
-  with a context word. Rust 1.4.0's accumulation adds its running correction at every step and must not be copied.
-- **`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`**, **`-no-polynomial-least-squares.md`** and
-  **`issues/2026-12-02-no-f32-value-type-vector-tier.md`**: three feature requests (pramana, sharira).
+**Who waits for this release.** Three ports begin on a tag, not on a commit:
+
+| port | what it needs | the rows |
+|---|---|---|
+| hisab-mimamsa | all of H1 to H5 before its M0 | H4, H5 |
+| brahmanda | the quadrature rule before its M0, checked by its own plan's §5 step 0 | Gauss-Legendre |
+| raasta | the f32 vectors before M1, the orientation sign before M4 | f32 vectors, orientation |
+
+pramana and sharira carry transcriptions and convert when they can. tara waits for ushma and kimiya to move their pins.
+
+**The rows, in the order they are worked:**
+
+1. **H4, `cx_mul_into`, `cx_div_into`, `cx_scale_into`** (API; `D011`'s scalar half): the allocating forms' bits, and the
+   output may be an input.
+2. **H5, `num_rk4_steps`** (API): n compensated steps with a context word; n < 1 is refused. Rust 1.4.0's accumulation adds
+   its running correction at every step and must not be copied.
+3. **Composite Gauss-Legendre with a context word** (API; brahmanda),
+   [`issues/2026-12-20-no-composite-gauss-legendre-with-a-context.md`](issues/2026-12-20-no-composite-gauss-legendre-with-a-context.md):
+   16 points at least, and 5 for 1.4.0's rule; correctly rounded nodes and weights; no allocation on any path; an integrand
+   may call the rule again; the same bits on three targets; `calc.cyr`'s edges. **The order of operations is part of the
+   contract**: brahmanda checks it bit for bit against a model of its own. `calc_integral_gauss5` stays.
+4. **The exact 2D orientation sign, public** (API; raasta),
+   [`issues/2026-12-20-exact-orientation-sign-is-private.md`](issues/2026-12-20-exact-orientation-sign-is-private.md):
+   `_col_orient2d_sign` is right and private. Its scratch is two process globals, so a public call would keep pointers into a
+   caller's allocation scope, answer 0 ("collinear") for a refused allocation, and race between threads. The scratch goes
+   down as a parameter, on the caller's stack; a non-finite coordinate gets a stated answer. It is the first function with a
+   threaded consumer (`K005`).
+5. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately),
+   [`issues/2026-12-02-no-f32-value-type-vector-tier.md`](issues/2026-12-02-no-f32-value-type-vector-tier.md): packed
+   records by pointer, results through out-pointers that may alias an input, no allocation. raasta needs `Vec2` first
+   and each operation evaluated in f64 and rounded once; sharira needs glam 0.29.3's scalar order, quaternions and `Mat4`.
+   Both are owed, under different names: the plain names carry the accurate value, as accuracy is the reference here.
+   ⚠ A fn returning `: f32` needs cyrius 6.7.23 (6.7.22 refuses it), so this row raises the floor by one release.
+   [measured: scratch f32r.cyr from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
+6. **`eigen_symmetric` with a tolerance, a sweep budget and caller scratch** (API; pramana L6),
+   [`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`](issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md):
+   it reports whether it converged and leaves nothing on the heap, and the order of the pairs is documented.
+7. **Polynomial least squares** (API; pramana L5),
+   [`issues/2026-11-15-no-polynomial-least-squares.md`](issues/2026-11-15-no-polynomial-least-squares.md): coefficients lowest
+   degree first, into caller storage, by a documented method. A better-conditioned one than 1.4.0's is the more useful,
+   and pramana re-bounds its rows.
+
+Rows 1 and 2 are all hisab-mimamsa needs. If the release has to go out early, 3 to 5 are gates too and 6 and 7 are not.
 
 ### **[unnumbered, after 3.6.0]** — SVD relative accuracy
 
@@ -143,6 +182,12 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
 - **Workarounds below the new floor** *(no API)*: `m3_mul_vec3`'s hoisted z tail (6.6.5), `_ivl_sin_trusted` (6.6.9),
   `_lext_mat_all_finite` (ganita 1.2.12), `autodiff.cyr`'s closure recipe notes (6.6.16) and the bare-fncall gate (6.6.5)
   guard pins that can no longer compile the bundle. CLAUDE.md's rule is to revert each, or state another reason to keep it.
+- **`num_fft`'s twiddles** *(no API; moves bits for attn11, naad, prakash and svara)*: the recurrence, reseeded every 32
+  steps, is nearly all of its error: 7.6 units of 2^-53 rms on 256 points and 8.7 on 1,024 (worst 53 and 69), unmoved by
+  correctly rounded sine and cosine. The direct DST's sine row took 7.6 to 1.0. A table, or a shorter reseed, is the repair to
+  measure, with its cost. [measured: scratch p3/acc2.cyr and judge.py, 2026-12-20]
+- **The DCT / DST crossover** *(no API)*: `_numx_use_fft` prices a direct term at the old cost of a sine call; a term is now a
+  table read, so the direct path should win for longer lengths than it is given.
 - **Two names shared with sankhya** (API): its bundle also defines `EPSILON_F64` and `f64_approx_eq`. No repository holds
   both bundles today. [measured: scan of 791 public names against the 6.7.24 stdlib and every sibling dist/, 2026-12-20]
 
@@ -1095,7 +1140,8 @@ says otherwise. Each part was optional in its filing.
 - **aarch64 bit-identity run.** Cross-build plus qemu works on 6.6.12. attn11 gates hisab to
   x86_64 today. See *Decisions owed* #3. `D120`
 - **Thread safety of the process-global tables**: Perlin, the einsum scratch, the CGA table, simplex
-  gradients, Delaunay scratch and the EPA counter. **Driver**: a threaded consumer. `K005`
+  gradients, Delaunay scratch and the EPA counter. **Driver**: a threaded consumer. raasta is one for the orientation
+  predicate alone, whose scratch [3.6.0] row 4 takes out of the globals; the rest has no driver yet. `K005`
 - **Benchmark row isolation.** All rows share one never-freeing arena, and adding a row once moved
   another by −32% to −44%. Isolation needs an allocator mark/restore that the stdlib lacks. `D113`
 
@@ -1105,6 +1151,7 @@ a consumer asking.
 - Atkin and segmented sieves (`num_sieve` caps at 10M)
 - spline arc length, de Casteljau split
 - sparse Cholesky/LU, SOR (a new fn: `solve_pgs_checked` takes no ω)
+- a 2D f32 rect: selah keeps its own `SlRect` and would revisit (its plan's L7; not filed here)
 - Voronoi, Mat4 SRT decompose (scale recovery; `se3_from_mat4` already covers a rigid R + t),
   plane–plane intersection `D158`
 - dual quaternions, convex decomposition, differentiable rendering

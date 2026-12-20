@@ -17,6 +17,30 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   differ, on x86_64, aarch64 and Windows. [measured: scratch p2a/eq.cyr, 2026-12-20]
 
 ### Changed
+- **Transcendentals are correctly rounded** (ganita's `_cr` tier), so their bits are the double nearest the exact value and
+  the same on x86_64, aarch64 and Windows. Every call of sine, cosine, exp, ln, log2, pow, atan, atan2 and acos in `src/`
+  moved, 30 sine-and-cosine pairs onto one `sincos` call; the perspective builders and `se3_log` take `tan` instead of a
+  quotient of the two. `sinh` and `cosh` (12 calls) stay plain, as ganita has no `_cr` form of them yet. So do 15 `hypot`
+  calls in the eigenvalue, SVD, GMRES and pivoting code: of 11,999 eigenvalues of matrices built to reach them,
+  the correctly rounded one moved 32, 8 closer and 16 farther, at 15 times the cost.
+  [measured: scratch p3/eig.cyr, 60-digit Jacobi oracle; p3/cost.cyr, 2026-12-20]
+- **Last digits move** wherever one of these feeds a result. Errors in ulps against 300-bit MPFR, Part 2's tree and this one:
+
+  | | mean | worst |
+  |---|---|---|
+  | quaternion and 2D rotations | 0.256 → 0.253 | 0.74 → 0.50 |
+  | perspective focal term | 0.487 → 0.362 | 2.46 → 1.39 |
+  | `se3_log` (turns about z) | 0.415 → 0.399 | 2.84 → 2.08 |
+  | `cx_ln` | 0.321 → 0.280 | 1.65 → 1.65 |
+  | `so3_log` | 0.354 → 0.346 | 3.07 → 3.23 |
+  | direct DCT and DST, n = 5 to 24 (2^-53 rms) | 7.5 → 1.05 | 61 → 8.2 |
+
+  `num_fft` gains nothing: its error (8 units of 2^-53 rms, worst 69) is its own twiddle recurrence's. It keeps 3.5.0's bits
+  at every power of two to 1,024 points and moves from 2,048.
+  [measured: scratch p3/acc2.cyr, lie.cyr, dir.cyr with judge.py; p3/fftb.cyr, 2^1 to 2^18 points, 2026-12-20]
+- **`ivl_exp` and `ivl_sin` are tighter**: each endpoint is the correctly rounded value one double outward, where it was two.
+- **The direct DST, DCT and inverse DCT** (short lengths that are not a power of two) read n/2 sines from a row on the stack,
+  their index reduced as an integer, where they called sine or cosine n² times on angles that grew to nπ.
 - **A consumer build has no warnings**: 32 on 6.7.24 with 3.5.0, 0 now on 6.7.22, 6.7.23 and 6.7.24. Two were the duplicates
   above. Thirty were integer constants in f64 slots, each read and each a deliberate bit pattern (a bound such as
   2^-1062); they are written `hisab_bits(…)`, a new public one-line inline whose machine code is the bare constant's.
@@ -26,6 +50,9 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   `alloc.cyr` and `math.cyr`. [measured: cmp of every lib/*.cyr against the 6.7.24 tag, cyrius deps --verify, 2026-12-20]
 - **`hisab_max(a, b)` and `hisab_min(a, b)`** (f64_util, new public names) replace every call of the stdlib's
   `f64_max` / `f64_min` in hisab. They answer b unless a is strictly greater (less), so a NaN b is kept.
+
+### Removed
+- `ivl_sin`'s check of the toolchain's sine, and its [−1, 1] answer below cyrius 6.6.9: no pin at the new floor needs it.
 
 ### Fixed
 - **A ray met a box with a NaN corner, and `sdf_union(1, NaN)` was 1, on cyrius 6.7.21 and later.** hisab's slab, SDF
@@ -43,8 +70,15 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
 
 ### Performance
 - **The toolchain makes hisab a third faster**: 3.5.0's source under 6.7.18 and 6.7.24, geometric mean 0.666 over 505 rows,
-  one row slower (`num_newton_lin` 22.9 → 24.4 ns). This tree against 3.5.0's source, both under 6.7.24: 0.999.
+  one row slower (`num_newton_lin` 22.9 → 24.4 ns). The release's second part against 3.5.0's source, both under 6.7.24: 0.999.
   [measured: scratch ab runs of tests/hisab.bcyr, four interleaved rounds on one core, 2026-12-20]
+- **Correct rounding costs 2.8% over the 505 rows** (geometric mean; the median row does not move), in the rows that are mostly
+  a transcendental: `quat_slerp` 138 → 337 ns, `ivl_sin` 79 → 186, `su2_exp` 71 → 136, `num_dct_1024` 181 → 240 µs. `pow`
+  got faster: `srgb_to_linear` 123 → 105 ns. Against 3.5.0 as shipped, under its own pin, the geometric mean is 0.691 and 14
+  rows are more than 5% slower, `quat_slerp` the most (186 → 337 ns).
+  [measured: scratch ab3 runs of tests/hisab.bcyr, five interleaved rounds on one core at load 1.6 to 7.8, 2026-12-20]
+- **Short direct transforms are 2.3 to 3.1 times faster** than in the second part: `num_dst` of 14 values 5.7 → 1.8 µs, `num_dct` of
+  12 4.2 → 1.8. [measured: scratch p3/dst.cyr, fastest of 15,000 calls, load 5.6, 2026-12-20]
 
 ### Closed upstream
 - ganita's absolute Jacobi stop and its QR overflow near DBL_MAX, both filed from hisab's 3.4.0 audit: the repros exit

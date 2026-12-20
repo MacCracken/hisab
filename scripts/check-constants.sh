@@ -897,7 +897,7 @@ for path in sorted(glob.glob('src/*.cyr')):
 # emptied by a mechanical edit while still printing "no duplicates" is the defect
 # this block just had. Raise it when globals are added; lower it only with a
 # reason in the commit (3.3.2 deletes the dead `_COL_*` globals and will).
-GLOBAL_FLOOR = 309   # column-0 globals in src/; 221 -> 211 in 3.3.2: D063 deleted 10 dead _COL_* globals
+GLOBAL_FLOOR = 307   # column-0 globals in src/; 221 -> 211 in 3.3.2: D063 deleted 10 dead _COL_* globals
                      # 211 -> 218 in 3.3.3: _IVL_F64_MAX/_IVL_F64_NEG_MAX (D021), four _GA_TOI_* (the
                      # time_of_impact normal), _NUMX_F64_INV_2P64 (num_sobol's 64-bit domain)
                      # 218 -> 321 in 3.4.1 SYM4: the floor had not followed the population, this
@@ -914,6 +914,8 @@ GLOBAL_FLOOR = 309   # column-0 globals in src/; 221 -> 211 in 3.3.2: D063 delet
                      # the merged 3.5.0 tree) [measured: 2026-11-14]
                      # 308 -> 309 at the 3.5.0 close: wave 2's _ODE_F64_2_POW_M52 (ode.cyr), the only
                      # difference from the merged wave-1 tree [measured: this script's own count, 2026-11-14]
+                     # 309 -> 307 in 3.6.0: _IVL_SIN_STATE and _IVL_SIN_PI went with ivl_sin's check of the
+                     # toolchain's sine, which no pin at or above the floor needs
 global_population = sum(len(v) for v in seen_globals.values())
 if floors and global_population < GLOBAL_FLOOR:
     print(f"\n!! DUPLICATE-GLOBAL SCAN SHRANK: {global_population} declarations seen, floor is {GLOBAL_FLOOR}.")
@@ -1034,8 +1036,11 @@ POPULATION_FLOOR = 214   # 161 verified + 1 skipped; 164 -> 156 in 3.3.2: 8 of D
 # (EPSILON_F64, F64_TINY and F64_POS_INF, now members of HsbF64, among them) raise all three.
 # [measured: this script's own count on the final 3.5.0 tree, 572 verified + 41 skipped, 156 hex
 # enum members, 39 function-local, 208 in expressions, 2026-11-14]
-POPULATION_FLOOR = 613
-VERIFIED_FLOOR = 572
+# 613 -> 612, 572 -> 571 in 3.6.0: _IVL_SIN_PI (interval.cyr) was deleted with the check of the
+# toolchain's sine that read it; a diff of the two trees' declarations shows no other change.
+# [measured: this script's own count on the 3.6.0 part 3 tree, 571 verified + 41 skipped, 2026-12-20]
+POPULATION_FLOOR = 612
+VERIFIED_FLOOR = 571
 ENUM_MEMBER_FLOOR = 156
 population = total + len(skipped)
 if not floors:

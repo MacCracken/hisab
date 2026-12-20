@@ -610,7 +610,7 @@ public fn num_continued_fraction_rational(p, q) {
 #   X[k] = e^{-i theta_k} * sum_j (x[j] e^{-i theta_j}) * e^{+i theta_{k-j}}
 # and the sum is a convolution. The angle uses (j*j) MOD 2N rather than j*j:
 # e^{i PI j^2 / N} has period 2N in j^2, so the reduction is exact, and it
-# holds the argument handed to f64_sin/f64_cos inside [0, 2 PI) instead of
+# holds the argument handed to sine and cosine inside [0, 2 PI) instead of
 # letting it grow to PI*N -- whose own representation error grows with it.
 # It is worth about a factor of 2 to 4, measured on idct(dct(x)) and
 # idst(dst(x)) round-trip error with the reduction removed:
@@ -678,8 +678,7 @@ fn _numx_dft(data, n) {
     var j = 0;
     while (j < n) {
         var th = _numx_chirp_angle(j, n);
-        var c = f64_cos(th);
-        var s = f64_sin(th);
+        var s, c = ganita_f64_sincos_cr(th);
         var xr = load64(data + j * 16);
         var xi = load64(data + j * 16 + 8);
         # a[j] = x[j] * e^{-i theta_j}
@@ -718,8 +717,7 @@ fn _numx_dft(data, n) {
     var q = 0;
     while (q < n) {
         var th2 = _numx_chirp_angle(q, n);
-        var c2 = f64_cos(th2);
-        var s2 = f64_sin(th2);
+        var s2, c2 = ganita_f64_sincos_cr(th2);
         var cr = load64(av + q * 16);
         var ci = load64(av + q * 16 + 8);
         # X[q] = e^{-i theta_q} * conv[q]
@@ -992,24 +990,56 @@ fn _numx_dst_at(data, n, cap) {
     return Ok(0);
 }
 
-# Direct O(n^2) DST-I -- the pre-2.8.3 body, kept because it is the faster
-# path below the crossover (see _numx_use_fft).
+# The direct paths' sines (3.6.0). Every angle a direct transform needs is PI m / N for an integer m,
+# so m is reduced mod 2N exactly and only N - 1 sines are ever taken:
+#   _numx_sin_row fills tab[j - 1] = sin(PI j / N) for j = 1 .. N - 1, each correctly rounded at the
+#   double nearest PI j / N with j <= N / 2, the upper half by symmetry;
+#   _numx_sin_at reads sin(PI m / N) for 0 <= m < 2N, the zeros exact.
+# Through 3.5.0 each of the n^2 terms called sine or cosine on an angle that grew to n PI, whose own
+# rounding grew with it.
+fn _numx_sin_row(tab, N) {
+    for (var j = 1; 2 * j <= N; j = j + 1) {
+        var v = ganita_f64_sin_cr(f64_div(f64_mul(F64_PI, f64_from(j)), f64_from(N)));
+        store64(tab + (j - 1) * 8, v);
+        store64(tab + (N - j - 1) * 8, v);
+    }
+    return 0;
+}
+fn _numx_sin_at(tab, N, m) {
+    if (m == 0 || m == N) { return 0; }
+    if (m < N) { return load64(tab + (m - 1) * 8); }
+    return load64(tab + (m - N - 1) * 8) ^ 0x8000_0000_0000_0000;
+}
+
+# Words of a direct path's sine row kept on the stack; a longer one (a length past the Bluestein
+# cap only, since the FFT path is the cheaper one long before) comes from hisab_alloc.
+enum _NumxRow { _NUMX_ROW_STACK = 128; }
+
+# Direct O(n^2) DST-I, the faster path below the crossover (see _numx_use_fft). The sines are
+# _numx_sin_row's, half as many as there are values; X[k] = sum of x[i] sin(PI (i + 1)(k + 1) / (n + 1)).
+# Over lengths 5 to 24 the error per value fell from 7.6 to 1.0 units of 2^-53 rms (worst 61 to 7).
+# [measured: scratch p3/dir.cyr and judge.py, exact transforms in 220-bit integers, 2026-12-20]
 #must_use
 fn _numx_dst_direct(data, n) {
     var out = hisab_alloc(n * 8);
     if (out == 0) { return Err(HSB_ERR_ALLOC); }
-    var np1 = f64_from(n + 1);
+    var row: i64[128];
+    var tab = &row;
+    if (n > _NUMX_ROW_STACK) {
+        tab = hisab_alloc(n * 8);
+        if (tab == 0) { return Err(HSB_ERR_ALLOC); }
+    }
+    var N = n + 1;
+    _numx_sin_row(tab, N);
     var k = 0;
     while (k < n) {
         var sum = _NUMX_F64_ZERO;
         var i = 0;
+        var m = 0;
         while (i < n) {
-            var x = load64(data + i * 8);
-            # angle = PI * (i+1) * (k+1) / (n+1)
-            var angle = f64_div(
-              f64_mul(F64_PI, f64_mul(f64_from(i + 1), f64_from(k + 1))),
-              np1);
-            sum = f64_add(sum, f64_mul(x, f64_sin(angle)));
+            m = m + k + 1;                       # (i + 1)(k + 1) mod 2N
+            if (m >= 2 * N) { m = m - 2 * N; }
+            sum = f64_add(sum, f64_mul(load64(data + i * 8), _numx_sin_at(tab, N, m)));
             i = i + 1;
         }
         store64(out + k * 8, sum);
@@ -1151,8 +1181,7 @@ fn _numx_tw_fill(tw, n) {
     while (len <= n) {
         var half = len >> 1;
         var angle = f64_div(_NUMX_F64_NEG_TWO_PI, f64_from(len));
-        var wn_re = f64_cos(angle);
-        var wn_im = f64_sin(angle);
+        var wn_im, wn_re = ganita_f64_sincos_cr(angle);
         var w_re = _NUMX_F64_ONE;
         var w_im = _NUMX_F64_ZERO;
         var kr = _NUMX_FFT_RESEED;
@@ -1160,8 +1189,9 @@ fn _numx_tw_fill(tw, n) {
         for (var k = 0; k < half; k = k + 1) {
             if (k == kr) {
                 var ak = f64_mul(angle, f64_from(k));
-                w_re = f64_cos(ak);
-                w_im = f64_sin(ak);
+                var si, co = ganita_f64_sincos_cr(ak);
+                w_re = co;
+                w_im = si;
                 kr = kr + _NUMX_FFT_RESEED;
             }
             store64(base + k * 16, w_re);
@@ -1248,7 +1278,7 @@ fn _numx_ifft_tw(data, n, tw) {
 # Fill a plan for n-point DST-I into plan, which holds num_dst_plan_words(n) words:
 # Ok(0), Err(HSB_ERR_INVALID_INPUT) for n <= 0 or plan = 0, Err(HSB_ERR_ALLOC) where
 # num_dst_plan_words refuses n. Allocates nothing. Its cost is about one num_dst's: the
-# direct path's n^2 sines, or the twiddles, the chirp and one FFT of the kernel. A plan
+# direct path's sine row and its n^2 table, or the twiddles, the chirp and one FFT of the kernel. A plan
 # is read, never written, by num_dst_into, so one plan serves any number of transforms
 # of length n, rows and columns alike.
 #must_use
@@ -1270,14 +1300,15 @@ public fn num_dst_plan(n, plan) {
     store64(plan + 56, 0);
     var body = plan + 64;
     if (path == _NUMX_DST_DIRECT) {
-        # _numx_dst_direct's sines, computed as it computes them.
-        var np1 = f64_from(n + 1);
-        for (var k = 0; k < n; k = k + 1) {
+        # _numx_dst_direct's sines: row 0 is its sine row, and every other row reads it.
+        var N = n + 1;
+        _numx_sin_row(body, N);
+        for (var k = 1; k < n; k = k + 1) {
+            var q = 0;
             for (var i = 0; i < n; i = i + 1) {
-                var angle = f64_div(
-                  f64_mul(F64_PI, f64_mul(f64_from(i + 1), f64_from(k + 1))),
-                  np1);
-                store64(body + (k * n + i) * 8, f64_sin(angle));
+                q = q + k + 1;
+                if (q >= 2 * N) { q = q - 2 * N; }
+                store64(body + (k * n + i) * 8, _numx_sin_at(body, N, q));
             }
         }
     } elif (path == _NUMX_DST_POW2) {
@@ -1294,8 +1325,7 @@ public fn num_dst_plan(n, plan) {
         }
         for (var j = 0; j < big_n; j = j + 1) {
             var th = _numx_chirp_angle(j, big_n);
-            var c = f64_cos(th);
-            var s = f64_sin(th);
+            var s, c = ganita_f64_sincos_cr(th);
             store64(chirp + j * 16, c);
             store64(chirp + j * 16 + 8, s);
             store64(bvh + j * 16, c);
@@ -1460,8 +1490,7 @@ fn _numx_dct_at(data, n, cap) {
     while (k < n) {
         # X[k] = Re( e^{-i PI k / (2n)} * V[k] )
         var angle = f64_div(f64_mul(F64_PI, f64_from(k)), two_n);
-        var c = f64_cos(angle);
-        var s = f64_sin(angle);
+        var s, c = ganita_f64_sincos_cr(angle);
         var vr = load64(v + k * 16);
         var vi = load64(v + k * 16 + 8);
         store64(data + k * 8, f64_add(f64_mul(vr, c), f64_mul(vi, s)));
@@ -1470,23 +1499,29 @@ fn _numx_dct_at(data, n, cap) {
     return Ok(0);
 }
 
-# Direct O(n^2) DCT-II -- the pre-2.8.3 body, kept as the sub-crossover path.
+# Direct O(n^2) DCT-II, the sub-crossover path: X[k] sums x[i] cos(PI (2i + 1) k / (2n)), the cosine
+# read as the sine n steps of PI / (2n) further on (_numx_sin_row with N = 2n, n of them taken).
 #must_use
 fn _numx_dct_direct(data, n) {
     var out = hisab_alloc(n * 8);
     if (out == 0) { return Err(HSB_ERR_ALLOC); }
-    var two_n = f64_from(2 * n);
+    var N = 2 * n;
+    var row: i64[128];
+    var tab = &row;
+    if (N > _NUMX_ROW_STACK) {
+        tab = hisab_alloc(N * 8);
+        if (tab == 0) { return Err(HSB_ERR_ALLOC); }
+    }
+    _numx_sin_row(tab, N);
     var k = 0;
     while (k < n) {
         var sum = _NUMX_F64_ZERO;
         var i = 0;
+        var m = k + n;                           # (2i + 1) k + n mod 2N
         while (i < n) {
-            var x = load64(data + i * 8);
-            # angle = PI * (2*i + 1) * k / (2*n)
-            var angle = f64_div(
-              f64_mul(F64_PI, f64_mul(f64_from(2 * i + 1), f64_from(k))),
-              two_n);
-            sum = f64_add(sum, f64_mul(x, f64_cos(angle)));
+            sum = f64_add(sum, f64_mul(load64(data + i * 8), _numx_sin_at(tab, N, m)));
+            m = m + 2 * k;
+            if (m >= 2 * N) { m = m - 2 * N; }
             i = i + 1;
         }
         store64(out + k * 8, sum);
@@ -1532,8 +1567,7 @@ fn _numx_idct_at(data, n, cap) {
         var xnk = _NUMX_F64_ZERO;
         if (k > 0) { xnk = load64(data + (n - k) * 8); }
         var angle = f64_div(f64_mul(F64_PI, f64_from(k)), two_n);
-        var c = f64_cos(angle);
-        var s = f64_sin(angle);
+        var s, c = ganita_f64_sincos_cr(angle);
         # (xk - i*xnk) * (c + i*s)
         store64(z + k * 16, f64_add(f64_mul(xk, c), f64_mul(xnk, s)));
         store64(z + k * 16 + 8, f64_sub(f64_mul(xk, s), f64_mul(xnk, c)));
@@ -1557,12 +1591,19 @@ fn _numx_idct_at(data, n, cap) {
     return Ok(0);
 }
 
-# Direct O(n^2) DCT-III -- the pre-2.8.3 body, kept as the sub-crossover path.
+# Direct O(n^2) DCT-III, the sub-crossover path, its cosines _numx_dct_direct's.
 #must_use
 fn _numx_idct_direct(data, n) {
     var out = hisab_alloc(n * 8);
     if (out == 0) { return Err(HSB_ERR_ALLOC); }
-    var two_n = f64_from(2 * n);
+    var N = 2 * n;
+    var row: i64[128];
+    var tab = &row;
+    if (N > _NUMX_ROW_STACK) {
+        tab = hisab_alloc(N * 8);
+        if (tab == 0) { return Err(HSB_ERR_ALLOC); }
+    }
+    _numx_sin_row(tab, N);
     var inv_n = f64_div(_NUMX_F64_ONE, f64_from(n));
     var dc = f64_mul(load64(data), inv_n);      # X[0] / n
     var scale = f64_mul(_NUMX_F64_TWO, inv_n);  # 2/n
@@ -1571,13 +1612,11 @@ fn _numx_idct_direct(data, n) {
     while (i < n) {
         var sum = dc;
         var k = 1;
+        var m = n;
         while (k < n) {
-            var xk = load64(data + k * 8);
-            # angle = PI * k * (2*i + 1) / (2*n)
-            var angle = f64_div(
-              f64_mul(F64_PI, f64_mul(f64_from(k), f64_from(2 * i + 1))),
-              two_n);
-            sum = f64_add(sum, f64_mul(scale, f64_mul(xk, f64_cos(angle))));
+            m = m + 2 * i + 1;                   # (2i + 1) k + n mod 2N
+            if (m >= 2 * N) { m = m - 2 * N; }
+            sum = f64_add(sum, f64_mul(scale, f64_mul(load64(data + k * 8), _numx_sin_at(tab, N, m))));
             k = k + 1;
         }
         store64(out + i * 8, sum);

@@ -227,8 +227,8 @@ public fn ivl_overlaps(a, b) {
 # and for *, / and sqrt a comparison of a product against a double that is exact over
 # the whole range, subnormals and overflow included (_ivl_cmp_prod). For add, sub, mul,
 # div and sqrt the result is therefore the TIGHTEST interval of doubles that contains
-# the exact image. exp and sin are transcendental, so they widen by the stdlib's
-# documented error bound instead (see ivl_exp).
+# the exact image. exp and sin are transcendental, so each endpoint is the correctly rounded
+# value, one double outward (see _ivl_tr_dn).
 
 # The double just above x. Both zeros step to 2^-1074, -Inf to -DBL_MAX; +Inf and NaN
 # are returned unchanged. Integer arithmetic on the bit pattern: within one sign the
@@ -651,101 +651,47 @@ public fn ivl_sqrt(iv) {
     return ivl_new(_ivl_sqrt_rnd(lo, 0), _ivl_sqrt_rnd(hi, 1));
 }
 
-# A transcendental value v = f(x) widened by the stdlib's error bound, two doubles
-# down (_ivl_tr_dn) or up (_ivl_tr_up). f(+-0) and f(+-Inf) are exact and kept; no
-# other double has an exact exp or sin (e^x and sin x are irrational for rational
-# x != 0), so no other value is.
+# A transcendental value v = f(x) widened one double down (_ivl_tr_dn) or up (_ivl_tr_up). f(+-0)
+# and f(+-Inf) are exact and kept; no other double has an exact exp or sin (e^x and sin x are
+# irrational for rational x != 0), so no other value is.
 #
-# The bound is the stdlib's contract, cyrius lib/math.cyr (CHANGELOG [6.6.8] for exp,
-# [6.6.9] for sin): finite results are within 1 ulp of the correctly rounded value, so
-# within two doubles of the exact one. Measured against 70-digit Decimal values over
-# 15,984 exp and 28,517 sin arguments (near every third binade edge of the result and
-# both overflow thresholds for exp; multiples of pi/2 and every other exponent of the
-# argument for sin), no result of the x87 exp or the sin polyfill that x86 compiles
-# to, or of the exp polyfill aarch64 calls, was more than ONE double off, so the
-# second step is the contract's margin.
-# [measured: scratch harness, not reproducible in-tree, 2026-10-03; python3 Decimal oracle; cycc 6.6.14]
-#
-# ⚠ THE CONTRACT IS NEWER THAN SIX CONSUMER PINS. Below cyrius 6.6.9, x86 compiles
-# f64_sin to the x87 fsin, which reduces with a 66-bit pi: under 6.6.3, 1,741 of those
-# sin arguments below 2^63 came back more than two doubles off (absolute error up to
-# |x| * 2^-69.4, near multiples of pi), and |x| >= 2^63 came back unchanged. ivl_sin
-# built there was not an enclosure near those points through 3.3.4, as it was not in
-# 3.3.3: 1,077 of the 7,500 sin cases of the sweep described at ivl_new were not
-# contained (3.3.3 bodies: 4,869). exp is x87 on x86 at every pin and measured the same
-# under 6.6.3. Below 6.6.8 the aarch64 exp, and below 6.6.9 its sin, are Taylor series,
-# and no ulp bound holds.
-# [measured: scratch harness, not reproducible in-tree, 2026-10-03; python3 Decimal oracle; cycc 6.6.3]
-# ⭐ 3.3.5 — ivl_sin now asks (_ivl_sin_trusted) and, on such a toolchain, returns
-# [-1, 1], the one enclosure that does not read f64_sin: sound there, and no tighter.
-# Over 7,500 intervals (around multiples of pi and extrema up to 2^40 pi, ordinary and up
-# to 2^62), 3.3.4's ivl_sin built under 6.6.3 and 6.6.6 failed to enclose the exact
-# range on 2,039 and this one on none; under 6.6.9 and 6.6.14 every result is 3.3.4's
-# bits. A consumer on 6.6.3 to 6.6.8 that needs a tight sine enclosure needs 6.6.9.
-# [measured: scratch ivl_sin sweep, 3.3.4 and this tree, cycc 6.6.3/6.6.6/6.6.9/6.6.14, Decimal oracle, 2026-10-11]
+# One step is enough because v is correctly rounded (ganita's `_cr` tier, 3.6.0): the exact value
+# is within half an ulp of v, so it lies strictly between the doubles on either side of it. Through
+# 3.5.0 v came from f64_exp / f64_sin, whose contract is 1 ulp, and the step was two. That also
+# needed a check that the toolchain's sin meets the contract, since cyrius below 6.6.9 compiled it to
+# the x87 fsin and ivl_sin had to answer [-1, 1]; the bundle's floor (6.7.22) is past that, and
+# the `_cr` functions are integer and f64 arithmetic of ganita's own on every target.
 fn _ivl_tr_dn(v, x) {
     var ax = x & 0x7FFF_FFFF_FFFF_FFFF;
     if (ax == 0 || ax == _IVL_F64_POS_INF) { return v; }
-    return _ivl_dn(_ivl_dn(v));
-}
-
-# 1 when this build's f64_sin meets the 1-ulp contract ivl_sin's widening relies on,
-# else 0; decided once, by one call, and remembered in _IVL_SIN_STATE (0 undecided, 1
-# trusted, 2 not). The test is sin(fl(pi)), whose value 0x3CA1A62633145C07 (1.2246e-16)
-# sits next to a multiple of pi, where both sins that predate the contract fail: the x87
-# fsin (66-bit pi) returns 0x3CA1A60000000000 under 6.6.3 and 6.6.6, and the aarch64
-# polyfill of those pins reduces with one constant, fl(pi/2), so its sin(fl(pi)) is a
-# zero: the q = 2 branch returns f64_neg of sin(0), -0 where f64_neg flips the sign bit
-# (read from its source, not run). Either sign is rejected, as is anything more than one
-# double from the value. One point cannot certify a sin; it tells these two from the
-# contract's. The verdict is formed in a local and stored once, so a reader of
-# _IVL_SIN_STATE sees 0 or the final answer, never a provisional one.
-# [measured: scratch ivl_sin probe, cycc 6.6.3, 6.6.6, 6.6.9, 6.6.14, 2026-10-11]
-var _IVL_SIN_STATE = 0;
-var _IVL_SIN_PI = 0x3CA1_A626_3314_5C07;    # sin(fl(pi)) = 1.2246467991473532e-16
-fn _ivl_sin_trusted() {
-    if (_IVL_SIN_STATE == 0) {
-        var s = f64_sin(F64_PI);
-        var verdict = 2;
-        if (s >= _IVL_SIN_PI - 1 && s <= _IVL_SIN_PI + 1) { verdict = 1; }
-        _IVL_SIN_STATE = verdict;
-    }
-    if (_IVL_SIN_STATE == 1) { return 1; }
-    return 0;
+    return _ivl_dn(v);
 }
 
 fn _ivl_tr_up(v, x) {
     var ax = x & 0x7FFF_FFFF_FFFF_FFFF;
     if (ax == 0 || ax == _IVL_F64_POS_INF) { return v; }
-    return _ivl_up(_ivl_up(v));
+    return _ivl_up(v);
 }
 
 # exp is increasing, so [exp(lo), exp(hi)], widened. exp > 0, so a widened lower bound
 # below 0 is raised to 0, and an exp(lo) that overflowed (lo > 709.78) has an exact value
-# above DBL_MAX, so its lower bound is DBL_MAX (the 3.3.3 clamp): f64_exp returned +Inf
-# for no argument whose exact exp is DBL_MAX or below, in the measurement above and at
-# the 81 doubles around ln(DBL_MAX). An exp(hi) that underflowed to 0 is widened to
-# 2 * 2^-1074, where 3.3.3 returned the degenerate [0, 0].
-# [measured: scratch harness, not reproducible in-tree, 2026-10-03; python3 Decimal oracle; cycc 6.6.14, 6.6.3]
+# above DBL_MAX, so its lower bound is DBL_MAX (the 3.3.3 clamp): a correctly rounded
+# exp is +Inf only past DBL_MAX + half an ulp. An exp(hi) that underflowed to 0 is widened to
+# 2^-1074, where 3.3.3 returned the degenerate [0, 0].
 #must_use
 public fn ivl_exp(iv) {
     var lo = Interval_lo(iv);
-    var el = f64_exp(lo);
+    var el: i64 = ganita_f64_exp_cr(lo);
     if (el == _IVL_F64_POS_INF) {
         el = _IVL_F64_MAX;
     } else {
         el = _ivl_tr_dn(el, lo);
         if (f64_lt(el, 0) == 1) { el = 0; }
     }
-    return ivl_new(el, _ivl_tr_up(f64_exp(Interval_hi(iv)), Interval_hi(iv)));
+    return ivl_new(el, _ivl_tr_up(ganita_f64_exp_cr(Interval_hi(iv)), Interval_hi(iv)));
 }
 
 # Enclosure of sin over the interval.
-#
-# ⚠ TOOLCHAIN: the widening below assumes f64_sin's 1-ulp contract, which cyrius meets
-# from 6.6.9. Built under 6.6.3 to 6.6.8 (the x87 fsin, or the aarch64 polyfill) every
-# interval without a NaN endpoint encloses as [-1, 1] (since 3.3.5; _ivl_sin_trusted).
-# [measured: scratch ivl_sin sweep, cycc 6.6.3, 6.6.6, 6.6.7, 6.6.8 (x87) and 6.6.9, 6.6.14, 2026-10-11]
 #
 # The result is guaranteed to CONTAIN the true range — that is the whole contract
 # of an interval type, and through 2.6.12 this function broke it. It returned only
@@ -764,7 +710,7 @@ public fn ivl_exp(iv) {
 # This is both sound AND tighter than the shortcut: [0.1, 3.3] contains a maximum
 # but no minimum, so it now yields [sin(3.3), 1] instead of the whole of [-1, 1].
 #
-# The endpoint values are widened by the stdlib's bound (see _ivl_tr_dn) and the
+# The endpoint values are widened by one double (see _ivl_tr_dn) and the
 # result is clamped to [-1, 1], which sin never leaves.
 #
 # ⛔ 3.3.4 — THE INTEGER TEST RAN IN ROUNDED ARITHMETIC. Through 3.3.3 a comment here
@@ -800,25 +746,21 @@ public fn ivl_sin(iv) {
     if (f64_eq(a, b) == 1 && f64_lt(f64_abs(a), _IVL_F64_POS_INF) == 0) { return ivl_new(f64_neg(F64_ONE), F64_ONE); }
     # ⛔ 3.3.6 — A NaN LOWER ENDPOINT WAS DROPPED. hisab_min and hisab_max below return their
     # second operand beside a NaN first one, so [NaN, 1] came back as sin([1, 1]) widened,
-    # while [1, NaN] gave [s, s] with s = f64_sin(NaN), the NaN quieted. A NaN endpoint now
+    # while [1, NaN] gave [s, s] with s = sin(NaN), the NaN quieted. A NaN endpoint now
     # gives that [s, s] on either side, the NaN corner rule of ivl_mul (_ivl_corners): no
     # bound of sin over it can be decided. [1, NaN] keeps its bits; with both endpoints
     # NaN, b's NaN decides, as it did.
     # [measured: tests/edge_cases.tcyr, group "3.3.6 ivl_sin: a NaN endpoint on either side"]
     if (f64_eq(b, b) == 0) {
-        var sb0 = f64_sin(b);
+        var sb0 = ganita_f64_sin_cr(b);
         return ivl_new(sb0, sb0);
     }
     if (f64_eq(a, a) == 0) {
-        var sa0 = f64_sin(a);
+        var sa0 = ganita_f64_sin_cr(a);
         return ivl_new(sa0, sa0);
     }
-    # A toolchain whose f64_sin breaks the 1-ulp contract the widening below relies on
-    # (cyrius below 6.6.9: _ivl_sin_trusted) gets [-1, 1], the one enclosure that does not
-    # read f64_sin.
-    if (_ivl_sin_trusted() == 0) { return ivl_new(f64_neg(F64_ONE), F64_ONE); }
-    var sa = f64_sin(a);
-    var sb = f64_sin(b);
+    var sa = ganita_f64_sin_cr(a);
+    var sb = ganita_f64_sin_cr(b);
     var lo = hisab_min(_ivl_tr_dn(sa, a), _ivl_tr_dn(sb, b));
     var hi = hisab_max(_ivl_tr_up(sa, a), _ivl_tr_up(sb, b));
 

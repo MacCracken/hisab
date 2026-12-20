@@ -19,7 +19,7 @@ var _SRGB_2_4 = 0x4003333333333333;                     # 2.4
 var _SRGB_INV_2_4 = 0x3FDAAAAAAAAAAAAB;                # 1.0/2.4
 
 # The IEC 61966-2-1 sRGB decoding of one channel: c / 12.92 for c <= 0.04045, else
-# ((c + 0.055) / 1.055)^2.4 (ganita_f64_pow). Any f64 is accepted: a negative c takes the
+# ((c + 0.055) / 1.055)^2.4 (correctly rounded, `_pow_cr`). Any f64 is accepted: a negative c takes the
 # linear segment, NaN propagates, +Inf gives +Inf. No failure value.
 # ⛔ 3.4.0 AND EARLIER — the test was `<` against the stored 0.04045, which is the nearest
 # double and lies BELOW 0.04045: that double, which the standard puts on the linear
@@ -31,7 +31,7 @@ public fn hisab_srgb_to_linear(c) {
     if (f64_le(c, _SRGB_THRESHOLD_TO_LINEAR) == 1) {
         return f64_div(c, _SRGB_12_92);
     }
-    return ganita_f64_pow(f64_div(f64_add(c, _SRGB_0_055), _SRGB_1_055), _SRGB_2_4);
+    return ganita_f64_pow_cr(f64_div(f64_add(c, _SRGB_0_055), _SRGB_1_055), _SRGB_2_4);
 }
 
 # The IEC 61966-2-1 sRGB encoding of one linear channel: 12.92 c for c <= 0.0031308, else
@@ -42,7 +42,7 @@ public fn hisab_linear_to_srgb(c) {
     if (f64_le(c, _SRGB_THRESHOLD_TO_SRGB) == 1) {
         return f64_mul(c, _SRGB_12_92);
     }
-    return f64_sub(f64_mul(_SRGB_1_055, ganita_f64_pow(c, _SRGB_INV_2_4)), _SRGB_0_055);
+    return f64_sub(f64_mul(_SRGB_1_055, ganita_f64_pow_cr(c, _SRGB_INV_2_4)), _SRGB_0_055);
 }
 
 # hisab_srgb_to_linear on each channel of an HVec3. Returns a fresh HVec3, or 0 when it cannot
@@ -409,7 +409,7 @@ enum _ColorEv {
 }
 
 # The average scene luminance, cd/m^2, of an EV100 exposure value: 2^(ev - 3) (the convention
-# above), within 1 ulp: `ganita_f64_pow`'s 2^x on an exponent x formed exactly, and one exact or
+# above), within 1 ulp: the correctly rounded 2^x on an exponent x formed exactly, and one exact or
 # once-rounded power-of-two scaling. For ev in [-1019, 1024) it is 2^ev * 2^-3 (exact scaling);
 # below, where the answer is subnormal, 2^(ev + 64) * 2^-67 (ev + 64 is exact there, and the
 # product rounds once onto the subnormal grid); from 1024, where 2^ev overflows, 2^(ev - 3) (exact
@@ -422,38 +422,34 @@ enum _ColorEv {
 # give the same bits (2^(ev + 64) is 2^ev 2^64 there), so -1019, where the answer leaves the
 # normals, is a choice no suite can see (the review's mutant MU18, equivalent).
 # [measured: scratch ev.tcyr, both forms side by side, 2,000,000 ev on [-1022, -1019), 2026-11-14; cycc 6.7.18]
-# ⚠ The 1 ulp is `ganita_f64_pow`'s from cycc 6.6.8, whose exp / ln are the fdlibm ports: this source
-# compiled by 6.6.7 measured up to 695 ulp on the same 8,000 ev (integer ev still exact), as
-# 3.4.2's `ev100_to_luminance` did through the same pow. The inverse's `f64_log2` held 1 ulp there.
-# [measured: scratch h667 evgen.py / evchk.py, cycc 6.6.7 on the 6.7.18 stdlib, 8,000 ev, 2026-11-14]
 #must_use
 public fn ev100_to_avg_luminance(ev) {
     if (f64_ge(ev, _COL_EV_LO) == 1 && f64_lt(ev, _COL_EV_HI) == 1) {
-        return f64_mul(ganita_f64_pow(F64_TWO, ev), _COL_EV_EIGHTH);
+        return f64_mul(ganita_f64_pow_cr(F64_TWO, ev), _COL_EV_EIGHTH);
     }
     if (f64_lt(ev, _COL_EV_LO) == 1) {
-        return f64_mul(ganita_f64_pow(F64_TWO, f64_add(ev, _COL_EV_SIXTY_FOUR)), _COL_EV_TWO_M67);
+        return f64_mul(ganita_f64_pow_cr(F64_TWO, f64_add(ev, _COL_EV_SIXTY_FOUR)), _COL_EV_TWO_M67);
     }
-    return ganita_f64_pow(F64_TWO, f64_sub(ev, _COL_EV_THREE));
+    return ganita_f64_pow_cr(F64_TWO, f64_sub(ev, _COL_EV_THREE));
 }
 
 # The EV100 of an average scene luminance L (cd/m^2): log2(L) + 3, the inverse of
 # `ev100_to_avg_luminance`. Formed as log2(8 L) where 8 L is exact (L below 2^1021), so one
-# `f64_log2` (within 1 ulp; exactly k for L = 2^(k - 3)), and as log2(L) + 3 above it (within 1
+# correctly rounded log2 (exactly k for L = 2^(k - 3)), and as log2(L) + 3 above it (within 1
 # ulp: the sum's rounding is at twice log2's ulp there). L = 0 gives -Inf, a negative L NaN,
 # +Inf gives +Inf, NaN propagates.
 # [measured: scratch evgen.py / evchk.py, Decimal 80-digit oracle, 13,000 L, at most 1 ulp, 2026-11-14; cycc 6.7.18]
 #must_use
 public fn avg_luminance_to_ev100(lum) {
-    if (f64_lt(lum, _COL_EV_L_HI) == 1) { return f64_log2(f64_mul(lum, _COL_EV_EIGHT)); }
-    return f64_add(f64_log2(lum), _COL_EV_THREE);
+    if (f64_lt(lum, _COL_EV_L_HI) == 1) { return ganita_f64_log2_cr(f64_mul(lum, _COL_EV_EIGHT)); }
+    return f64_add(ganita_f64_log2_cr(lum), _COL_EV_THREE);
 }
 
 # The exposure multiplier for an EV100 value: 1 / (1.2 * 2^ev) (the saturation-based
 # form, maximum luminance 1.2 * 2^ev). EV 0 gives 5/6 to within 1 ulp.
 public fn ev100_to_exposure(ev) {
     var one_two = f64_div(f64_from(12), f64_from(10));
-    return f64_div(F64_ONE, f64_mul(one_two, ganita_f64_pow(F64_TWO, ev)));
+    return f64_div(F64_ONE, f64_mul(one_two, ganita_f64_pow_cr(F64_TWO, ev)));
 }
 
 # ================================================================

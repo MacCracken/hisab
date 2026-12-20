@@ -1,10 +1,12 @@
 # Migrating to hisab 3.6.0
 
-> 3.6.0 moves hisab to the current toolchain. A consumer can see three things so far:
+> 3.6.0 moves hisab to the current toolchain. A consumer can see four things so far:
 >
 > - **The minimum toolchain is cyrius 6.7.22** (6.6.3 through 3.5.0).
 > - **Four colour functions are renamed** with a `hisab_` prefix, so hisab and ranga build in one program.
 > - **`f64_fmod` and `f64_copysign` are the stdlib's**, under the same names and with the same bits.
+> - **Last digits move** in anything built on sine, cosine, exp, ln, pow or the inverse tangents, which are correctly
+>   rounded now and give the same bits on every target.
 
 ## What to do
 
@@ -32,6 +34,18 @@ Of the 15 repositories that declared `[deps.hisab]` on 2026-12-20, all pin cyriu
 it takes this tag. None calls a renamed colour function. garjan (2 calls) and naad (1) call `f64_fmod`.
 
 ## Answers that change
+
+- **Last digits, from correctly rounded transcendentals.** If you pin hisab results bit for bit, expect these to move by an
+  ulp or two, and re-derive each from an exact value rather than copying the new output:
+  - `num_fft` and `num_ifft` **from 2,048 points up**. At every power of two to 1,024 they keep 3.5.0's bits;
+  - `num_dct`, `num_idct`, `num_dst` and their planned forms, at nearly every length (of the powers of two only 8 and 16
+    keep their bits). Short lengths that are not a power of two gain the most: the error fell about sevenfold;
+  - rotations from an angle (`hquat_from_rotation_*`, the axis-angle builders, `t2d_*`), `hquat_slerp`, the `su2`, `so3`,
+    `se3` and Lorentz maps, the perspective builders;
+  - `cx_exp`, `cx_ln`, `cx_sin`, `cx_cos`, `cx_powf`, `cx_from_polar`, `cx_arg`; `dual_*` and `ad_*` sin, cos, exp, ln, pow;
+    evaluated expressions; sRGB and EV100 conversions; `hvec3_angle_checked`.
+  - Eigenvalues, singular values, linear solves, geometry, splines at ordinary scales and ODE right-hand sides do not move.
+- **`ivl_exp` and `ivl_sin` return narrower intervals** that still contain the exact range.
 
 - **A NaN is kept again on cyrius 6.7.21 and later.** The stdlib's `f64_min` / `f64_max` began ignoring a NaN operand in
   6.7.21, so under such a pin hisab 3.5.0 reported a hit on a box with a NaN corner and `sdf_union(1, NaN)` was 1. Both

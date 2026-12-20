@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+### Changed
+- **Toolchain: cyrius 6.7.18 → 6.7.24** (ganita 1.2.15 → 1.5.1, sakshi 2.5.10 → 2.7.1). `lib/` holds 36 files,
+  each byte-identical to the 6.7.24 tag's; `alloc_scope.cyr`, `cpuid.cyr` and `mmap.cyr` are new, included by
+  `alloc.cyr` and `math.cyr`. [measured: cmp of every lib/*.cyr against the 6.7.24 tag, cyrius deps --verify, 2026-12-20]
+- **`hisab_max(a, b)` and `hisab_min(a, b)`** (f64_util, new public names) replace every call of the stdlib's
+  `f64_max` / `f64_min` in hisab. They answer b unless a is strictly greater (less), so a NaN b is kept.
+
+### Fixed
+- **A ray met a box with a NaN corner, and `sdf_union(1, NaN)` was 1, on cyrius 6.7.21 and later.** hisab's slab, SDF
+  and interval code relied on the stdlib's `f64_max` / `f64_min` returning a NaN second operand, and 6.7.21 made
+  them ignore a NaN on either side. `geo_ray_aabb` from (-1, -1, -1) along (1, 1, 1)/√3 at a box from (0, 0, NaN)
+  answered √3 on 6.7.21 and 6.7.24 where it answers NaN on 6.7.18 and 6.7.20. hisab now uses its own pair, so
+  3.5.0's answers hold on every pin. **3.5.0 and earlier have the defect for a consumer that pins 6.7.21 or later.**
+  [measured: scratch probe on the 3.5.0 bundle under 6.7.18, 6.7.20, 6.7.21 and 6.7.24, 2026-12-20]
+- README's à-la-carte example names `src/heap.cyr`, which every module that allocates has needed since 3.4.2.
+
+- **Two gates misread cyrius 6.7.24.** `check-miscompile.sh` took the code after a nested function's body for that
+  function's own, and reported a slot the enclosing function writes as unwritten; it now gives each function its own
+  instructions, and its selftest plants an unwritten slot in both. `check-public-surface.sh` passed the compiler's
+  output as one argument, which 6.7.24's refusals push past Linux's 128 KB limit; it reads a file now.
+
+### Closed upstream
+- ganita's absolute Jacobi stop and its QR overflow near DBL_MAX, both filed from hisab's 3.4.0 audit: the repros exit
+  2 and 6 on 6.7.18 and 0 and 0 on 6.7.24. No hisab result moves, since hisab calls neither routine.
+
+### Tests
+- **The allocation-refusal instruments use the stdlib's `alloc_push`** (6.7.19) instead of `lib/alloc.cyr`'s private
+  globals. On 6.7.24 those had moved, so no request was refused: 162 rows of `abuse` failed and it ended in SIGSEGV.
+  The suites now need cyrius 6.7.19, and build for Windows.
+- **The suites run on aarch64 (qemu) and as Windows PE (wine)**, not only x86_64. Tests that need `fork` or a pipe run
+  in the suite's own process on Windows, or print `SKIP` where a child is essential (a heap reset, a page probe).
+
 ## [3.5.0] - 2026-11-14 — constants and conventions: 23 constants to enums, 16 names retired, the fabricated-answer rows
 
 This release works the [3.5.0] roadmap section: the constants any consumer could write, the conventions the

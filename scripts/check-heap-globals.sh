@@ -677,7 +677,6 @@ SCOPE_EXEMPT = {
     "ganita_mat_new": "ganita's matrix: ganita lays it out and allocates it, inside ganita",
     "ganita_mat_copy": "a ganita matrix, allocated inside ganita",
     "ganita_mat_svd": "ganita's SVD allocates its working set inside ganita",
-    "ganita_mat_lu_solve": "ganita's LU solve allocates its working set inside ganita",
 }
 
 def scope_check(ix, lib_names, exempt=SCOPE_EXEMPT, scope_file="heap.cyr"):

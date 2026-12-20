@@ -1,6 +1,7 @@
 # ganita's symmetric eigensolver is accurate only to ~1e-12·max|a| — hisab's exposure
 
-**Status:** 🔴 **OPEN upstream (ganita)**, filed 2026-10-31 as
+**Status:** ✅ **CLOSED — FIXED UPSTREAM in ganita 1.3.0** (folded as 1.5.0 in cyrius 6.7.19), **taken by hisab 3.6.0**
+on the 6.7.18 → 6.7.24 pin bump (2026-12-20); the paired run is at the end. Filed 2026-10-31 as
 `ganita/docs/development/issues/2026-10-31-eigen-sym-absolute-stop.md` with a self-proving repro
 (`repros/` beside it): exit 2 on ganita 1.2.15 (`src/` and the fold in cyrius 6.7.9).
 
@@ -21,4 +22,18 @@ at +0 — on x86 (`xorpd`) and on aarch64 (`eor`) alike, the same convention as 
 `ddot`. That is a consistent definition, not a compiler defect; whether hisab wants the natural
 evaluation order's −0 is hisab's own [3.4.1] decision.
 
-**Close** with a paired run of the ganita repro on the bump that fixes it.
+## Closed (hisab 3.6.0, 2026-12-20): the paired run
+
+The ganita repro (`ganita/docs/development/issues/repros/2026-10-31-eigen-sym-absolute-stop.cyr`)
+with its `include` lines dropped, built from two scratch dirs pinned to the version under test and
+declaring hisab's 17 stdlib leaves:
+
+| pin | ganita | exit (rows wrong) |
+|---|---|---|
+| 6.7.18 | 1.2.15 | **2** |
+| 6.7.24 | 1.5.1 | **0** |
+
+[measured: the ganita repro from scratch dirs pinned to 6.7.18 and 6.7.24, 2026-12-20]
+
+- **In-tree:** nothing moves. `eigen_symmetric` has run its own Jacobi since 3.4.1 and calls no ganita
+  eigensolver.

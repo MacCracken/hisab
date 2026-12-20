@@ -1402,7 +1402,12 @@ var _qo_n = hquat_rotate_vec3(hquat_new(0x7FF8000000000000, 0, 0, F64_ONE), hvec
 assert_eq(HVec3_x(_qo_n), 0x7FF8000000000000, "hquat_rotate_vec3, NaN in q: x is NaN, as in 3.3.5");
 assert_eq(HVec3_z(_qo_n), 0x7FF8000000000000, "hquat_rotate_vec3, NaN in q: z is NaN, as in 3.3.5");
 var _qo_inf = hquat_rotate_vec3(_qo_q, hvec3_new(0x7FF0000000000000, F64_ONE, 0));
+# Inf - Inf makes the target's default NaN: sign set on x86_64, clear on aarch64 (3.6.0).
+#ifdef CYRIUS_ARCH_AARCH64
+assert_eq(HVec3_x(_qo_inf), 0x7FF8000000000000, "hquat_rotate_vec3, +Inf in v: x is aarch64's default NaN");
+#else
 assert_eq(HVec3_x(_qo_inf), 0xFFF8000000000000, "hquat_rotate_vec3, +Inf in v: x is -NaN, as in 3.3.5");
+#endif
 assert_eq(HVec3_z(_qo_inf), 0x7FF0000000000000, "hquat_rotate_vec3, +Inf in v: z is +Inf, as in 3.3.5");
 # The power-of-two scaler rounds once: x * 2^-1024 takes 2^-2 before 2^-1022, so only the
 # last step rounds (2^-1022 first would round twice, to ...30B6), and 2^2000 takes two steps.
@@ -3520,87 +3525,41 @@ test_group("3.4.0: mat3 / mat4 / quat / transforms under a refused allocation");
 # does not answers 0. Each k below is the bytes the call allocates before the request it
 # refuses (MAT3 72, MAT4 128, HQuat and HVec4 32, HVec3 24, scratch 24 / 32, Transform2D 40).
 # Requests in vec2/vec3/vec4 are not refused here: those modules are lane AL's.
-# ⚠ It sets lib/alloc.cyr's Linux internals (_heap_ptr, _heap_end, and the grain and small grain
-# by address, _fb_gs below): a stdlib that renames the first two fails this suite at compile
-# time, and one that moves the grains fails the instrument's own check (3.5.0).
-# ⛔ 3.4.1 third review -- THE OLD SHAPE COST 4.5 GB OF ADDRESS SPACE. Through 3.4.1's second
-# review a point with too little room mapped a fresh 16 MB chunk, and _fb_exhaust_end put the
-# 256 MB grain back, so the next ordinary allocation that missed the spent chunk mapped a fresh
-# 256 MB one: the suite peaked at 4.5 GB and ended with SIGSEGV in this group under `ulimit -v`
-# 300,000 KB to 3,500,000 KB. Now each point takes its k bytes from the heap with the heap open
-# (fresh bump memory, never handed out again), keeps the heap's own _heap_ptr / _heap_end, and
-# leaves exactly that block as the room; _fb_exhaust_end puts every pointer it saved back
-# (tests/abuse.tcyr's form). The suite now peaks at 0.27 GB and passes under 300,000 KB, and
-# every point leaves the same room and gets the same answer as before.
-# [measured: foundation binaries VmPeak and ulimit -v runs, merged tree s5 and this one, lane INS4; 2026-10-31]
-var _fb_grain_keep = 0;
-var _fb_small_keep = 0;
-var _fb_ptr_keep = 0;
-var _fb_end_keep = 0;
-# 3.5.0 -- THE GRAIN BY ADDRESS (roadmap [3.5.0] "The suites under consumer pins"). This suite
-# named lib/alloc.cyr's _linux_grain and _LINUX_CHUNK_SMALL, which exist from cycc 6.6.8, so it
-# did not compile under the bundle's 6.6.3 floor through 6.6.7. From 6.6.8 alloc.cyr declares
-# _LINUX_CHUNK_SMALL, _linux_grain and _LINUX_MAP_NORESERVE (0x4000) between _LINUX_CHUNK and
-# _LINUX_MAP_ANON_PRIVATE, and cycc lays them out 8 bytes apart in that order; below 6.6.8 nothing
-# sits between those two, and the grain is _LINUX_CHUNK itself, with no small grain to retry.
-# [measured: scratch layout probe lay2.tcyr, every pin from 6.6.3 to 6.7.18, 2026-11-14]
-# _fb_gs(0) is the grain's address and _fb_gs(1) the small grain's (below 6.6.8 the grain's
-# again), so from 6.6.8 the instrument reads and writes the same two globals it named before. A
-# layout it does not recognise gives _fb_gnone, which nothing reads: the new chunk is not
-# refused, and the instrument's own check below fails.
-var _fb_gnone = 0;
-fn _fb_gs(w) {
-    var d = &_LINUX_MAP_ANON_PRIVATE - &_LINUX_CHUNK;
-    if (d == 32 && load64(&_LINUX_CHUNK + 24) == 0x4000) { return &_LINUX_CHUNK + 16 - w * 8; }
-    if (d == 8) { return &_LINUX_CHUNK; }
-    return &_fb_gnone;
-}
+# 3.6.0 -- THROUGH THE STDLIB'S OWN SCOPE. Until cyrius 6.7.19 gave alloc() a scope, this set
+# lib/alloc.cyr's private globals (_heap_ptr, _heap_end and the chunk grain, found by its place
+# between two others), so it built on Linux only, and under 6.7.24, whose layout moved, no
+# request was refused and every point answered a live handle. Now an arena of exactly k bytes
+# takes each alloc() until the end call: requests succeed while they fit, the first that does
+# not answers 0, and the open heap is not touched. A call's memory stays valid afterwards: the
+# arena is never reset or freed.
+var _fb_ar = 0;
 fn _fb_exhaust_after(k) {
-    var blk = 0;
-    if (k > 0) { blk = alloc(k); }
-    _fb_grain_keep = load64(_fb_gs(0));
-    _fb_small_keep = load64(_fb_gs(1));
-    _fb_ptr_keep = _heap_ptr;
-    _fb_end_keep = _heap_end;
-    if (blk != 0) {
-        _heap_ptr = blk;
-        _heap_end = blk + k;
-    } else {
-        _heap_end = _heap_ptr;
-    }
-    # A grain of 2^62 bytes is past every address space, so the new-chunk mmap fails;
-    # with the small grain equal to it, alloc takes no retry and answers 0.
-    store64(_fb_gs(0), 0x4000_0000_0000_0000);
-    store64(_fb_gs(1), 0x4000_0000_0000_0000);
-    return _heap_end - _heap_ptr;
+    _fb_ar = arena_allocator(k);   # from the open heap, before the scope takes alloc()
+    if (alloc_push(_fb_ar) != 0) { return 0 - 1; }
+    return arena_remaining(allocator_state(_fb_ar));
 }
 fn _fb_exhaust_end() {
-    var left = _heap_end - _heap_ptr;   # the room the call left unused
-    _heap_ptr = _fb_ptr_keep;
-    _heap_end = _fb_end_keep;
-    store64(_fb_gs(0), _fb_grain_keep);
-    store64(_fb_gs(1), _fb_small_keep);
+    var left = arena_remaining(allocator_state(_fb_ar));   # the room the call left unused
+    alloc_pop();
     return left;
 }
-# The grains as they stand before the instrument runs: a point's own saved copy cannot pin
-# them, since a point that left them unrestored hands the next point its 2^62 to save.
-var _fb_g0 = load64(_fb_gs(0));
-var _fb_s0 = load64(_fb_gs(1));
+var _fb_u0 = 0;   # the open heap under the scope, before and after
 var _fb_room = _fb_exhaust_after(72);
 var _fb_pc1 = alloc(72);
 var _fb_pc2 = alloc(8);
 _fb_exhaust_end();
-# The restore, on a room left half spent (a spent room would hide a _heap_ptr left behind):
-# every pointer the instrument saved is back, and the heap resumes in its own chunk where it
-# left off.
+# The restore, on a room left half spent: the open heap took nothing under the scope, no scope is
+# left open (alloc_pop answers -1), and the next request is the open heap's.
 _fb_exhaust_after(72);
+_fb_u0 = alloc_used();
 var _fb_pc4 = alloc(32);
+var _fb_held = alloc_used() == _fb_u0;
 var _fb_left = _fb_exhaust_end();
-var _fb_rs = (_heap_ptr == _fb_ptr_keep && _heap_end == _fb_end_keep && load64(_fb_gs(0)) == _fb_g0
-  && load64(_fb_gs(1)) == _fb_s0 && _fb_left == 40);
+var _fb_rs = (_fb_held == 1 && _fb_left == 40 && alloc_pop() == 0 - 1);
 var _fb_pc3 = alloc(8);
 assert_eq(_fb_room, 72, "exhaust instrument: exactly 72 bytes left");
-assert_eq(_fb_pc1 != 0 && _fb_pc2 == 0 && _fb_pc4 != 0 && _fb_rs == 1 && _fb_pc3 == _fb_ptr_keep, 1,
+assert_eq(_fb_pc1 != 0 && _fb_pc2 == 0 && _fb_pc4 != 0 && _fb_rs == 1 && _fb_pc3 != 0
+  && alloc_used() == _fb_u0 + 8, 1,
   "exhaust instrument: a request that fits succeeds, the next is refused, the heap resumes where it left off");
 # Fixtures, allocated with the heap open.
 var _fb_A3 = _fb_m3w(F64_TWO, F64_ONE, 0, F64_ONE, 0x4008000000000000, F64_ONE, 0, F64_ONE, F64_TWO);

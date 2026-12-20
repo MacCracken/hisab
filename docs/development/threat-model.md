@@ -117,12 +117,12 @@ rejected `_` digit separators, so it skipped 35 of 145 declarations while printi
 - No third-party runtime dependencies — only the cyrius stdlib and first-party
   **sakshi** (a stdlib leaf since 3.4.2, a git package before). No FFI, no libc. Third-party-CVE
   attack surface is zero.
-- Integrity enforced by the SHA-locked `cyrius.lock`: 33 entries, none commit-pinned since 3.4.2
+- Integrity enforced by the SHA-locked `cyrius.lock`: 36 entries, none commit-pinned since 3.4.2
   (sakshi's git row went with its package), and since cyrius 6.6.4 a `cyrius\t<pin>` trailer;
-  `cyrius deps --verify` → 33 verified / 0 failed; `cyrius vet` → 2 deps, 0 untrusted, 0 missing
-  (verified 2026-11-14 on the 6.7.18 pin). All 33 vendored `lib/*.cyr` files, `sakshi.cyr` among
-  them, byte-match the **cyrius git tag** for the pin (`git -C ~/Repos/cyrius show "6.7.18:lib/<f>"` —
-  quoted, or zsh reads `:l` as a modifier); `lib/sakshi.cyr` is also sakshi 2.5.10's `dist/`. On 2026-09-30 the six installed slots the 6.6.12 bump used
+  `cyrius deps --verify` → 36 verified / 0 failed; `cyrius vet` → 2 deps, 0 untrusted, 0 missing
+  (verified 2026-12-20 on the 6.7.24 pin). All 36 vendored `lib/*.cyr` files, `sakshi.cyr` among
+  them, byte-match the **cyrius git tag** for the pin (`git -C ~/Repos/cyrius show "6.7.24:lib/<f>"` —
+  quoted, or zsh reads `:l` as a modifier); `lib/sakshi.cyr` is also sakshi 2.7.1's `dist/`. On 2026-09-30 the six installed slots the 6.6.12 bump used
   (6.6.2, 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12) also byte-matched their tags (103–104 files each),
   so the 6.6.4 repairs below hold on this box;
   the rule below stays because the reference must be immutable, not merely currently right.

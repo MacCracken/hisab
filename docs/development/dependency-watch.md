@@ -4,7 +4,7 @@ Tracked dependency version constraints and upgrade paths.
 
 ## Cyrius Toolchain
 
-**Status:** Pinned to **6.7.18** via `cyrius.cyml [package].cyrius` (legacy `.cyrius-toolchain` removed; CI/release grep the manifest directly).
+**Status:** Pinned to **6.7.24** via `cyrius.cyml [package].cyrius` (legacy `.cyrius-toolchain` removed; CI/release grep the manifest directly).
 
 **Note:** Cyrius stdlib provides dense LU, Cholesky, QR, SVD, eigendecomposition. As of 6.2.x these live in the new **`ganita`** umbrella module (which re-exports the former `matrix`/`linalg` API in full and also hosts the transcendentals). This is a critical dependency — hisab's `linalg_ext.cyr` wraps these functions. The `[deps] stdlib` list pulls `ganita` (not `matrix`/`linalg` — listing those alongside `ganita` collides).
 
@@ -13,10 +13,10 @@ cycc must accept it whole. Two caps apply. For hisab's source the byte cap binds
 9.66 B per token, so the token cap would need a ~40 MB source, and binds first only below ~6.0 B per
 token [measured: token-boundary probe on the 3.3.4 bundle, 2026-10-03; cycc 6.6.14]:
 
-| cap | value | where (cyrius 6.7.18 tag; same values from 6.6.12, at `lex_pp.cyr:4197` on 6.6.12, `:4521` on 6.6.20 and `:4728` on 6.7.9) |
+| cap | value | where (cyrius 6.7.24 tag; same values from 6.6.12, at `lex_pp.cyr:4197` on 6.6.12, `:4521` on 6.6.20, `:4728` on 6.7.9 and `pp/pass.cyr:736` on 6.7.18) |
 |---|---|---|
-| expanded source | 25,165,824 B (24 MiB) | `src/frontend/lex/pp/pass.cyr:736` (`op > 25165824`; also `:1138`, `:1218`, and the read limits at `:643` and `:1083`) |
-| tokens | 4,194,304 | `src/frontend/lex/lex.cyr:287` (`tc >= 4194304`) |
+| expanded source | 25,165,824 B (24 MiB) | `src/frontend/lex/pp/pass.cyr:876` (`op > 25165824`; also `:1165`, `:1271`, and the read limit at `:573`) |
+| tokens | 4,194,304 | `src/frontend/lex/lex.cyr:23` (`tc >= 4194304`) |
 
 The bundle is 4,236,092 B at 3.5.0 (3,724,469 B at 3.4.2, 3,660,265 B at 3.4.1, 2,640,509 B at 3.4.0, 2,103,516 B at 3.3.7, 1,965,162 B at 3.3.6, 1,767,547 B at 3.3.5, 1,608,855 B at 3.3.4, 1,400,631 B at 3.3.3, 1,157,699 B at 3.3.2), 16.83% of the byte cap raw, so there is no size pressure. Before
 the [3.3.4] rows landed it expanded with its stdlib under `cyrius check --with-deps` to 2,048,462 B (8.14% of the byte cap) and 212,094
@@ -55,7 +55,32 @@ closed on the 6.6.14 bump.
   and regenerating the lock dropped it (33 deps, none commit-pinned). `deps --verify` passes 33/33.
   `dist/hisab.deps` names 9 leaves (`fnptr` and `string` added).
   [measured: cmp of every lib/*.cyr against the 6.7.18 tag, cyrius deps --verify, the issue's paired repro, 2026-11-14]
-- **6.7.18** (current pin since v3.4.1; crossed 6.7.10–6.7.17): **the newest cyrius; it folds the newest
+- **6.7.24** (current pin, from 3.6.0; crossed 6.7.19–6.7.23): **the first bump since 6.6.12 that changes hisab's
+  answers, and the one that brings ganita's correctly rounded tier.** ganita 1.2.15 → 1.5.1, sakshi 2.5.10 → 2.7.1.
+  - **What arrived when** (read from the tags): the 17 `ganita_f64_*_cr` functions and ganita's `_into` linear algebra
+    in 6.7.19 (ganita 1.5.0); the stdlib's `f64_fmod`, `f64_copysign` and the rest of Rust's f64 surface in 6.7.21;
+    ganita 1.5.1 in 6.7.22; `f64_fma` as a function in 6.7.23.
+  - ⛔ **`f64_min` / `f64_max` ignore a NaN on either side from 6.7.21.** Through 6.7.20 a NaN second operand came back,
+    and hisab's slab, SDF and interval code rested on it. Under 6.7.24 the unchanged 3.5.0 suites failed 39 rows
+    for it (`modules` 36 with the allocation rows, `modules_c` 3). hisab calls its own `hisab_max` / `hisab_min` now.
+  - ⛔ **The allocator's private globals moved**, so the suites' refusal instruments refused nothing: `abuse` failed
+    162 rows and ended in SIGSEGV. They use `alloc_push` (6.7.19) now.
+  - **Stdlib.** `cyrius lib sync` refused while the lock recorded 6.7.18 (it will not stamp a new pin over `atomic` and
+    `poison`, which it does not copy); `cyrius deps` re-resolved all 36 files and re-locked. 29 moved and three are new
+    (`alloc_scope`, `cpuid`, `mmap`). 36 of 36 byte-match the 6.7.24 tag and `sakshi.cyr` matches 2.7.1's `dist/`.
+    [measured: cmp of every lib/*.cyr against the 6.7.24 tag and sakshi 2.7.1, cyrius deps --verify, 2026-12-20]
+  - **Comment-stripped body diffs** of what hisab calls: `f64_max` / `f64_min` (above); `memcpy` copies words;
+    `vec_push_a` returns −1 at `VEC_CAP_MAX` and a refused `vec_new_a` frees its header; the `str_*_a` builders fill
+    the Str they own. In ganita a NaN argument comes back quieted with its own sign and payload (it was x86's
+    default NaN in places, which moved one test pin); `hypot` no longer overflows just below DBL_MAX; `cosh` drops
+    e^−x from 22 up; `mat_lu` checks its out-param shapes and `LINALG_EPS`; `mat_lu_solve` allocates nothing, so its
+    entry left `check-heap-globals.sh`'s `SCOPE_EXEMPT`.
+  - **Suites**: every suite on x86_64, aarch64 (qemu) and Windows PE (wine) for the first time; three aarch64 rows that
+    differ there differ on 3.5.0 under 6.7.18 too. The counts are in `docs/guides/testing.md`.
+  - **Caps** unchanged in value; their lines moved (table above).
+  - **Closed upstream**: both open ganita filings (repros 2 → 0 and 6 → 0).
+  - **Not yet measured**: the same-source benchmark pair and the size of the CLI, which wait for a quiet machine.
+- **6.7.18** (v3.4.1 to v3.5.0; crossed 6.7.10–6.7.17): **the newest cyrius; it folds the newest
   ganita (1.2.15, unchanged) and sakshi (2.5.10).**
   - **Stdlib.** `cyrius lib sync` copies 29 files (its first run refused to write while the lock
     recorded 6.7.9; the second synced and re-locked). 22 vendored files move (`alloc`, `alloc_cx`,

@@ -1,7 +1,7 @@
 # Roadmap
 
 > **Hisab** (Arabic: حساب -- calculation) -- higher mathematics library for the AGNOS ecosystem.
-> Written in Cyrius. Toolchain: **6.7.18**. Stdlib `ganita` (6.2.x math umbrella) provides dense
+> Written in Cyrius. Toolchain: **6.7.24**. Stdlib `ganita` (6.2.x math umbrella) provides dense
 > decompositions + transcendentals.
 
 ⭐ **This file is future-facing only.** Nothing below has shipped. The record of what *has* is:
@@ -31,8 +31,8 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16483** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2188, edge_cases 2044, abuse 2759.
+- Suite **16496** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2201, edge_cases 2044, abuse 2759.
 - Constant gate **572/572** (41 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 613, verified 572, enum members 156,
   globals 309).
@@ -44,7 +44,7 @@ Hisab owns **typed mathematical operations**. It does NOT own:
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
 - Every public function has a comment block (692 of 692); `check-doc-blocks.sh --ratchet` fails on one without.
-- Toolchain **6.7.18**, ganita **1.2.15**, sakshi **2.5.10** (a stdlib leaf since 3.4.2).
+- Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
 
@@ -122,7 +122,24 @@ before believing a row in either direction, including a row that says something 
 
 ## Pinned — 3.x minors (API and observable behaviour)
 
-### **[3.6.0]** — SVD relative accuracy
+### **[3.6.0]** — the toolchain, ganita's correctly rounded tier, and the open issues
+
+The maintainer's scope, 2026-12-20: hisab-mimamsa's port gate (H1 to H5 of §5 of its port plan), and every open file in
+`issues/`. It takes the number because it breaks the API. Rows leave here as they land.
+
+- **H2, a consumer build with no warnings on 6.7.24** (API): `f64_fmod` and `f64_copysign` go, since the stdlib has both
+  from 6.7.21 (callers: garjan 2 sites, naad 1); 30 integer literals in f64 slots are respelled.
+- **`issues/2026-11-15-color-names-collide-with-ranga.md`** (API): the four colliding names take a `hisab_` prefix.
+- **H3, the `_cr` tier** at all 182 transcendental call sites but `sinh` / `cosh`, which have no `_cr` form. It raises the
+  bundle's floor from cyrius 6.6.3 to 6.7.22. [measured: scratch recount of src/ call sites, comments and strings stripped, 2026-12-20]
+- **H4, `cx_mul_into`, `cx_div_into`, `cx_scale_into`** (`D011`'s scalar half). **H5, `num_rk4_steps`**: n compensated steps
+  with a context word. Rust 1.4.0's accumulation adds its running correction at every step and must not be copied.
+- **`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`**, **`-no-polynomial-least-squares.md`** and
+  **`issues/2026-12-02-no-f32-value-type-vector-tier.md`**: three feature requests (pramana, sharira).
+
+### **[unnumbered, after 3.6.0]** — SVD relative accuracy
+
+This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to set.
 
 - **`eigen_qr`'s 1e-12 deflation** (`_lp_negligible`) is what puts 251 eps·|λ|max into its answer
   on the 4×4 near the overflow line (3.3.6's row; the same matrix at 2^-100 to 2^-300 gives the same
@@ -977,25 +994,12 @@ Nothing in this section is scheduled until the maintainer decides it.
 - hisab keeps a record of its exposure in `issues/`, and closes it in `issues/archived/` with a
   paired measurement on the bump that fixes it. The upstream agents never edit hisab.
 
-**Pin: cyrius 6.7.18** (ganita 1.2.15, sakshi 2.5.10) since 3.4.1. Nothing has been filed since the
+**Pin: cyrius 6.7.24** (ganita 1.5.1, sakshi 2.7.1) since 3.6.0. Nothing has been filed since the
 ganita QR record below; the two candidates the 3.4.0 audits found are *Decisions owed* #11.
 
-🔴 **Open upstream (ganita), filed 2026-10-31**: `ganita_mat_eigen_sym` stops its Jacobi sweep at
-an absolute 1e-12·max|a_ij|, so a pair coupled weakly against max|a| is never rotated:
-[[1, 1e-13], [1e-13, 1]] returns (1, 1) after 0 rotations (exact 1 ± 1e-13). The repro exits 2 on
-ganita 1.2.15. hisab's record is `issues/2026-10-31-ganita-eigen-sym-absolute-stop.md`;
-`eigen_symmetric` repairs it with its own cleanup since 3.4.1.
-
-🔴 **Open upstream (ganita), filed 2026-10-31**: `ganita_mat_qr` and `ganita_mat_least_squares`
-answer wrongly with status 0 once a column's norm passes about DBL_MAX/2. Q = I and R = A (every
-entry finite) for the all-equal 2×2 at 1.531–1.657·2^1022, non-finite factors above it, and
-least_squares (+∞, −∞) for a system whose solution is about (1, −1). The repro still exits 6 on
-ganita 1.2.15, both the 6.7.9 fold and cyrius 6.7.18's. hisab's record is
-`issues/2026-10-31-ganita-qr-householder-overflow-near-dbl-max.md`. **hisab has no caller since
-3.4.0**: `lyapunov_max`, the only one, runs its own scaled Householder QR (`_lext_ly_qr`), and hisab
-does not call `ganita_mat_least_squares`. The record's exposure paragraph still describes the 3.3.7
-caller. Close the record with a paired run on the bump that fixes
-it.
+No filing is open. Both ganita filings of 2026-10-31 (`ganita_mat_eigen_sym`'s absolute Jacobi stop, and QR and least
+squares near DBL_MAX) were fixed in ganita 1.3.0 and closed on the 6.7.24 bump, with their paired runs in
+[`issues/archived/`](issues/archived/).
 - **Not filed**: the σ₁ = DBL_MAX that 3.3.7 reported for [[h, h], [h, h]], h = 2^1023. ganita's σ₁
   is 1 ulp low at every scale (0x3FFF…FF for h = 1), within its documented accuracy. hisab's
   wrappers refuse it.

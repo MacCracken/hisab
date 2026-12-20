@@ -24,7 +24,7 @@
 # when the pin is also the default), or the run is refused (CLAUDE.md, "Check the probe"). cycc emits every function unless CYRIUS_DCE=1, which is unset here,
 # so every bundle function is in the binary whether or not the program calls it. Then,
 # over `objdump -d` of the binary, function by function (a function starts at
-# `push %rbp; mov %rsp,%rbp`):
+# `push %rbp; mov %rsp,%rbp`; one emitted inside another ends where the other goes on):
 #   1. every negative %rbp slot an instruction READS is WRITTEN by some instruction of
 #      the same function (a slot inside an address-taken range -- a `lea` at or below
 #      it -- could be written through a pointer; those are counted, not failed);
@@ -50,7 +50,8 @@
 # must show its one unwritten slot (-0xe8) and under 6.6.5 none, each from a pinned dir
 # (skipped, and said so, when either toolchain is not installed); (b) whatever the
 # toolchain, the repro built under the manifest pin with the writes of one traced
-# operand slot deleted from its disassembly must be flagged by both checks.
+# operand slot deleted from its disassembly must be flagged by both checks; (c) a fn emitted
+# inside another must leave the enclosing function's slots its own, and still be audited.
 #
 # Usage:
 #   scripts/check-miscompile.sh [--pin V]... [--bundle PATH] [--suites] [--allow-missing] [--keep]
@@ -159,8 +160,26 @@ def slot(op):
 def functions(ins):
     starts = [i for i in range(len(ins) - 1) if ins[i][1] == 'push' and ins[i][2] == '%rbp'
               and ins[i + 1][1] == 'mov' and ins[i + 1][2] == '%rsp,%rbp']
-    for k, s in enumerate(starts):
-        yield ins[s:(starts[k + 1] if k + 1 < len(starts) else len(ins))]
+    # A fn declared inside another is emitted in the middle of it, behind a jmp to the code after
+    # its ret, where the enclosing function goes on in its own frame. Through 3.5.0 everything from
+    # a prologue to the next was one function, so that tail was read as the inner one's: under cycc
+    # 6.7.24 a slot the enclosing function writes before the jmp was reported unwritten (3.6.0).
+    # [measured: objdump of the 3.6.0 bundle's consumer binary, 45e324 writes, 45e54b reads, 2026-12-20]
+    at = {ins[i][0]: i for i in range(len(ins))}
+    is_start, resume = set(starts), {}
+    for s in starts[1:]:
+        m = re.match(r'(?:0x)?([0-9a-f]+)', ins[s - 1][2]) if ins[s - 1][1] == 'jmp' else None
+        e = at.get(int(m.group(1), 16)) if m else None
+        if e is not None and e > s and e not in is_start and ins[e - 1][1] == 'ret': resume[s] = e
+    out, cur, stack = [], None, []
+    for i in range(starts[0] if starts else len(ins), len(ins)):
+        while stack and stack[-1][1] == i: cur = stack.pop()[0]
+        if i in is_start:
+            if i in resume: stack.append((cur, resume[i]))
+            cur = []
+            out.append(cur)
+        cur.append(ins[i])
+    return out
 
 def audit_fn(f):
     writes, reads, taken, last, uses = set(), {}, set(), {}, []
@@ -304,6 +323,29 @@ def main():
                   % (hex(target), f[0][0], len(rp['unwritten']), len(rp['bad'])))
             return 0 if rp['unwritten'] and rp['bad'] else 1
         print('  planted: no function with a traced packed operand to plant in'); return 1
+    if cmd == 'nested':
+        # nested: an inner fn's body inside an outer one. The outer's slot, written before the jmp
+        # and read after the inner ret, is clean; with that store gone, or the inner body reading a
+        # slot of its own that nothing writes, or no jmp to say the tail is the outer's, it is not.
+        def prog(outer_store=True, inner_store=True, jmp=True):
+            a = [('push', '%rbp'), ('mov', '%rsp,%rbp')]
+            if outer_store: a.append(('mov', '%rax,-0x38(%rbp)'))
+            a.append(('jmp', None) if jmp else ('nop', ''))
+            a += [('push', '%rbp'), ('mov', '%rsp,%rbp')]
+            if inner_store: a.append(('mov', '%rdi,-0x8(%rbp)'))
+            a += [('mov', '-0x8(%rbp),%rax'), ('leave', ''), ('ret', '')]
+            tail = len(a)
+            a += [('mov', '-0x38(%rbp),%rax'), ('leave', ''), ('ret', '')]
+            return [(16 + i, m, '0x%x' % (16 + tail) if o is None else o) for i, (m, o) in enumerate(a)]
+        ok = True
+        for name, kw, want in (('outer slot written before the inner body', {}, []),
+                               ('its store deleted', dict(outer_store=False), [-0x38]),
+                               ('the inner store deleted', dict(inner_store=False), [-0x8]),
+                               ('no jmp over the inner body', dict(jmp=False), [-0x38])):
+            r = audit(prog(**kw)); got = [s for _, s in r['unwritten']]
+            print('  nested, %s: %d functions, unwritten %s' % (name, r['functions'], [hex(x) for x in got]))
+            if got != want or r['functions'] != 2: ok = False
+        return 0 if ok else 1
     return 2
 
 sys.exit(main())
@@ -363,6 +405,8 @@ if [ "$SELFTEST" = 1 ]; then
     build "$T/st-m" repro.cyr "$T/repro-m" "$MANIFEST_PIN" || FAIL=1
     python3 -I "$T/audit.py" binary "$T/repro-m" "repro, cycc $MANIFEST_PIN (unplanted)" || { echo "  FAIL: the unplanted repro must be clean"; FAIL=1; }
     python3 -I "$T/audit.py" plant "$T/repro-m" || { echo "  FAIL: the planted slot was not flagged by both checks"; FAIL=1; }
+    echo "selftest (c): a fn emitted inside another"
+    python3 -I "$T/audit.py" nested || { echo "  FAIL: the enclosing function's slots were misread"; FAIL=1; }
     [ "$FAIL" = 0 ] && echo "selftest: PASS" || echo "selftest: FAIL"
     exit "$FAIL"
 fi

@@ -5,7 +5,7 @@
 >
 > hisab v3.5.0 — 35 math modules and the allocation scope (`heap.cyr`) in `src/`, plus the bundle's
 > `visibility.cyr` marker, 80,513 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
-> 6.7.18; a consumer needs cycc ≥ 6.6.3 (`public struct` + `#derive`, since 3.1.0).
+> 6.7.24; a consumer needs cycc ≥ 6.6.3 (`public struct` + `#derive`, since 3.1.0).
 
 ## Module Map
 
@@ -18,7 +18,7 @@ hisab (Cyrius)
 │   ├── error.cyr          — Error codes (HSB_ERR_*), epsilon constants
 │   ├── heap.cyr           — the allocation scope (3.4.2): hisab_alloc_scope routes every allocation
 │   │                        hisab makes to a caller's Allocator; hisab_alloc / hisab_vec_new
-│   ├── f64_util.cyr       — fmod/copysign/approx_eq (f64_tan retired in 3.3.4: ganita has it; f64_le/f64_ge are builtins from cyrius 6.6.13)
+│   ├── f64_util.cyr       — hisab_max/hisab_min, fmod/copysign/approx_eq (f64_tan retired in 3.3.4: ganita has it; f64_le/f64_ge are builtins from cyrius 6.6.13)
 │   ├── vec2.cyr           — HVec2: 2D f64 vector (heap-allocated)
 │   ├── vec3.cyr           — HVec3: 3D f64 vector with cross, reflect, min/max (SIMD f64v)
 │   ├── vec4.cyr           — HVec4: 4D f64 vector, Vec3 conversion (SIMD f64v)
@@ -106,7 +106,9 @@ comment said the same and is corrected too; re-checked again 2026-10-31 on 3.4.0
 2026-11-01 on 3.4.1, which found `collision_core` no longer needing `vec2` now that the hull and the
 ear clipping live in `collision_mesh`, and `linalg_ext`, and `linalg_precision` through it, needing `num`;
 re-derived 2026-11-14 on 3.4.2, which found every module but `error` and `f64_util` needing the new
-`heap`, whose `hisab_alloc` and `hisab_vec_new` every allocation now goes through, and nothing else moved).
+`heap`, whose `hisab_alloc` and `hisab_vec_new` every allocation now goes through, and nothing else moved;
+re-checked 2026-12-20 on 3.6.0, which found `vec3`, `interval` and every module above `vec3` needing `f64_util` for
+`hisab_max` / `hisab_min`, and `tensor` and `einsum` needing `error` since 3.5.0's `_checked` accessors).
 [measured: scratch derive.py, cyrius check --with-deps per row and per row minus each member, 2026-11-14]
 Undefined *functions* count even when nothing calls them. A function is only a warning until
 something reaches it, and a set that leaves one out is a trap for whoever calls it next.
@@ -149,37 +151,37 @@ took any of the others through hisab's sidecar must declare it.
 | `error` | *(standalone)* |
 | `f64_util` | *(standalone)* |
 | `heap` | *(standalone)* |
-| `interval` | `heap` |
-| `tensor` | `heap` |
+| `interval` | `f64_util` `heap` |
+| `tensor` | `error` `heap` |
 | `symbolic` | `error` `heap` |
 | `autodiff` | `error` `heap` |
 | `complex` | `error` `f64_util` (`f64_copysign`) `heap` |
 | `diffgeo` | `error` `heap` |
-| `einsum` | `heap` `tensor` |
+| `einsum` | `error` `heap` `tensor` |
 | `num` | `error` `heap` |
 | `ode` | `error` `heap` |
 | `optimize` | `error` `heap` |
 | `symbolic_ext` | `error` `heap` `symbolic` |
 | `vec2` | `error` `heap` |
-| `vec3` | `error` `heap` |
+| `vec3` | `error` `f64_util` `heap` |
 | `collision_core` | `error` `heap` |
 | `linalg_ext` | `complex` `error` `f64_util` `heap` `linalg_precision` `num` (3.3.4: `svd_golub_kahan` is the SVD fallback) |
 | `num_ext` | `error` `heap` `num` |
-| `quat` | `error` `heap` `vec3` |
-| `vec4` | `error` `heap` `vec3` |
-| `calc` | `error` `heap` `vec2` `vec3` |
+| `quat` | `error` `f64_util` `heap` `vec3` |
+| `vec4` | `error` `f64_util` `heap` `vec3` |
+| `calc` | `error` `f64_util` `heap` `vec2` `vec3` |
 | `collision_mesh` | `collision_core` `error` `heap` `vec2` |
-| `color` | `error` `heap` `vec3` `vec4` |
-| `geo` | `error` `heap` `quat` `vec3` |
-| `mat3` | `error` `heap` `quat` `vec3` |
-| `calc_ext` | `calc` `error` `heap` `vec2` `vec3` |
-| `geo_advanced` | `error` `geo` `heap` `quat` `vec3` |
-| `geo_diff` | `error` `geo` `heap` `quat` `vec3` |
+| `color` | `error` `f64_util` `heap` `vec3` `vec4` |
+| `geo` | `error` `f64_util` `heap` `quat` `vec3` |
+| `mat3` | `error` `f64_util` `heap` `quat` `vec3` |
+| `calc_ext` | `calc` `error` `f64_util` `heap` `vec2` `vec3` |
+| `geo_advanced` | `error` `f64_util` `geo` `heap` `quat` `vec3` |
+| `geo_diff` | `error` `f64_util` `geo` `heap` `quat` `vec3` |
 | `linalg_precision` | `complex` `error` `f64_util` `heap` `linalg_ext` `num` (`linalg_sort_desc` orders every S / eigenvalue vector) |
-| `noise_simplex` | `calc` `error` `heap` `vec2` `vec3` |
-| `spatial` | `error` `geo` `heap` `quat` `vec3` |
-| `mat4` | `error` `heap` `quat` `vec3` `vec4` |
-| `transforms` | `error` `heap` `mat4` `quat` `vec2` `vec3` `vec4` |
+| `noise_simplex` | `calc` `error` `f64_util` `heap` `vec2` `vec3` |
+| `spatial` | `error` `f64_util` `geo` `heap` `quat` `vec3` |
+| `mat4` | `error` `f64_util` `heap` `quat` `vec3` `vec4` |
+| `transforms` | `error` `f64_util` `heap` `mat4` `quat` `vec2` `vec3` `vec4` |
 | `lie` | `complex` `error` `f64_util` `heap` `mat3` (3.2.0: `MAT3_BYTES`) `mat4` `quat` `vec3` `vec4` |
 | `lie_ext` | `complex` `error` `f64_util` `heap` `lie` `mat3` `mat4` `quat` `vec3` `vec4` |
 

@@ -7696,6 +7696,9 @@ assert_eq(_ab_exv, HSB_ERR_INVALID_INPUT,
 # ⛔ 3.4.0 -- AND NOW NOTHING GOES ANYWHERE: expr_eval_checked reports the miss as an Err
 # and writes no byte to either fd (3.3.7's expr_eval wrote 43 to stderr). The capture
 # stays, now pinning silence on both.
+#ifdef CYRIUS_TARGET_WIN
+println("  SKIP (no pipe on Windows): expr_eval_checked's silence on fd 1 and fd 2");
+#else
 fn _ab_warn_streams(out) {
     var p1[8];
     var p2[8];
@@ -7727,6 +7730,7 @@ _ab_warn_streams(ab_ws);
 assert_eq(load64(ab_ws), 0, "expr_eval_checked: an undefined variable writes nothing to stdout");
 assert_eq(load64(ab_ws + 8), 0,
   "expr_eval_checked: an undefined variable writes nothing to stderr (3.3.7: 43 bytes)");
+#endif
 
 # A 200-deep left spine: deep enough to catch an unbounded recursion, shallow
 # enough that a correct implementation is instant.
@@ -8725,9 +8729,13 @@ test_group("3.4.0 abuse: the null checks behind a derived bound, under an exhaus
 # heap of a machine whose mmap refuses: requests succeed while they fit in k and the first
 # that does not answers 0. Each k below is the sum of the requests the call makes before
 # the one it refuses.
-# ⚠ It sets lib/alloc.cyr's Linux internals (_heap_ptr, _heap_end, and the grain and small grain
-# by address, _al_gs below): a stdlib that renames the first two fails this suite at compile
-# time, and the instrument check below fails if their meaning changes or the grains move (3.5.0).
+# 3.6.0 -- THROUGH THE STDLIB'S OWN SCOPE. Until cyrius 6.7.19 gave alloc() a scope, this set
+# lib/alloc.cyr's private globals (_heap_ptr, _heap_end and the chunk grain, found by its place
+# between two others), so it built on Linux only, and under 6.7.24, whose layout moved, no
+# request was refused and every point answered a live handle. Now an arena of exactly k bytes
+# takes each alloc() until the end call: requests succeed while they fit, the first that does
+# not answers 0, and the open heap is not touched. A call's memory stays valid afterwards: the
+# arena is never reset or freed.
 # ⛔ 3.4.1 -- EACH k IS PINNED TO THE REQUEST ITS COMMENT NAMES. Through 3.4.0 every k was a
 # hand sum of vec_new's layout (24 + 128), so a stdlib that changed the initial capacity
 # would have refused every `== 0` case at its first vec, and those assertions would have
@@ -8752,66 +8760,16 @@ test_group("3.4.0 abuse: the null checks behind a derived bound, under an exhaus
 # k's set 64 bytes short of the real vec, 3.4.0's file passes 2331 of 2331 and this one fails
 # all 12 drifted k's; the first 3.4.1 form, which checked only that k left 0, failed 8.
 # [measured: lane INS2 k-drift mutants of this group and of 3.4.0's, scratch copies, 2026-10-31; cycc 6.7.18]
-var _al_grain_keep = 0;
-var _al_small_keep = 0;
 var _al_sink = 0;
-# ⛔ 3.4.1 second review -- THE SWEEPS COST GIGABYTES OF ADDRESS SPACE. Through INS2 a
-# point with too little room mapped a fresh 64 KiB chunk, and _al_exhaust_end put the 256 MB
-# grain back, so the next ordinary allocation that missed the spent chunk mapped a fresh
-# 256 MB one, which the next point then sank: INS2's sweeps took VmPeak from 3.15 GB to 8.52
-# GB, and with the later lanes' sweeps the merged tree's suite peaked near 188 GB and ended
-# with SIGSEGV under `ulimit -v` 16 GB. Now each point takes its k bytes from the heap with
-# the heap open (fresh bump memory, so zeroed, and never handed out again), keeps the heap's
-# own _heap_ptr / _heap_end, and leaves exactly that block as the room; _al_exhaust_end puts
-# the heap's chunk back. No point maps anything, and what a call allocated stays valid.
-# The suite now peaks at 0.26 GB of address space and 78 MB resident, and passes under
-# `ulimit -v` 400,000 KB.
-# [measured: abuse binary VmPeak / VmHWM; s1, INS2 by the second review (SF4); s2, this tree by INS3; 2026-10-31]
-var _al_ptr_keep = 0;
-var _al_end_keep = 0;
-# 3.5.0 -- THE GRAIN BY ADDRESS (roadmap [3.5.0] "The suites under consumer pins"). This suite
-# named lib/alloc.cyr's _linux_grain and _LINUX_CHUNK_SMALL, which exist from cycc 6.6.8, so it
-# did not compile under the bundle's 6.6.3 floor through 6.6.7. From 6.6.8 alloc.cyr declares
-# _LINUX_CHUNK_SMALL, _linux_grain and _LINUX_MAP_NORESERVE (0x4000) between _LINUX_CHUNK and
-# _LINUX_MAP_ANON_PRIVATE, and cycc lays them out 8 bytes apart in that order; below 6.6.8 nothing
-# sits between those two, and the grain is _LINUX_CHUNK itself, with no small grain to retry.
-# [measured: scratch layout probe lay2.tcyr, every pin from 6.6.3 to 6.7.18, 2026-11-14]
-# _al_gs(0) is the grain's address and _al_gs(1) the small grain's (below 6.6.8 the grain's
-# again), so from 6.6.8 the instrument reads and writes the same two globals it named before. A
-# layout it does not recognise gives _al_gnone, which nothing reads: the new chunk is not
-# refused, and the instrument check below fails.
-var _al_gnone = 0;
-fn _al_gs(w) {
-    var d = &_LINUX_MAP_ANON_PRIVATE - &_LINUX_CHUNK;
-    if (d == 32 && load64(&_LINUX_CHUNK + 24) == 0x4000) { return &_LINUX_CHUNK + 16 - w * 8; }
-    if (d == 8) { return &_LINUX_CHUNK; }
-    return &_al_gnone;
-}
+var _al_ar = 0;
 fn _al_exhaust_after(k) {
-    var blk = 0;
-    if (k > 0) { blk = alloc(k); }
-    _al_grain_keep = load64(_al_gs(0));
-    _al_small_keep = load64(_al_gs(1));
-    _al_ptr_keep = _heap_ptr;
-    _al_end_keep = _heap_end;
-    if (blk != 0) {
-        _heap_ptr = blk;
-        _heap_end = blk + k;
-    } else {
-        _heap_end = _heap_ptr;
-    }
-    # A grain of 2^62 bytes is past every address space, so the new-chunk mmap fails;
-    # with the small grain equal to it, alloc takes no retry and answers 0.
-    store64(_al_gs(0), 0x4000_0000_0000_0000);
-    store64(_al_gs(1), 0x4000_0000_0000_0000);
-    return _heap_end - _heap_ptr;
+    _al_ar = arena_allocator(k);   # from the open heap, before the scope takes alloc()
+    if (alloc_push(_al_ar) != 0) { return 0 - 1; }
+    return arena_remaining(allocator_state(_al_ar));
 }
 fn _al_exhaust_end() {
-    var left = _heap_end - _heap_ptr;   # the room the call left unused (3.4.1)
-    _heap_ptr = _al_ptr_keep;
-    _heap_end = _al_end_keep;
-    store64(_al_gs(0), _al_grain_keep);
-    store64(_al_gs(1), _al_small_keep);
+    var left = arena_remaining(allocator_state(_al_ar));   # the room the call left unused
+    alloc_pop();
     return left;
 }
 # A result's length, or -1 for a 0 handle (3.4.1): an `empty result` check that met a 0
@@ -8910,31 +8868,27 @@ fn _al_same_to(a, b, k) {
 }
 # The instrument first: 64 bytes left means a 64-byte request succeeds and the next
 # 8-byte one is refused, and the heap opens again afterwards.
-# The grains as they stand before the instrument runs: a point's own saved copy cannot pin
-# them, since a point that left them unrestored hands the next point its 2^62 to save.
-var _al_gr0 = load64(_al_gs(0));
-var _al_sm0 = load64(_al_gs(1));
 var _al_room = _al_exhaust_after(64);
 var _al_pc1 = alloc(64);
 var _al_pc2 = alloc(8);
 var _al_pcl = _al_exhaust_end();
 var _al_pc3 = alloc(8);
-var _al_res1 = _al_pc3 == _al_ptr_keep;
-# The restore on a room left part spent (a spent room hides a _heap_ptr left behind): every
-# pointer the instrument saved is back (3.4.1 third review, N5: restoring _heap_end alone, or
-# neither grain, passed every assertion).
+# The restore on a room left part spent: the open heap took nothing under the scope, no scope is
+# left open (alloc_pop answers -1), and the next request is the open heap's.
 _al_exhaust_after(64);
+var _al_rs0 = alloc_used();
 var _al_pc4 = alloc(24);
+var _al_held = alloc_used() == _al_rs0;
 var _al_pl4 = _al_exhaust_end();
-var _al_rs = (_heap_ptr == _al_ptr_keep && _heap_end == _al_end_keep && load64(_al_gs(0)) == _al_gr0
-  && load64(_al_gs(1)) == _al_sm0 && _al_pl4 == 40 && _al_pc4 != 0);
-assert_eq(_al_room, 64, "exhaust instrument: exactly 64 bytes left in the chunk");
+var _al_rs = (_al_held == 1 && _al_pl4 == 40 && _al_pc4 != 0 && alloc_pop() == 0 - 1);
+var _al_res1 = (alloc(8) != 0 && alloc_used() == _al_rs0 + 8);
+assert_eq(_al_room, 64, "exhaust instrument: exactly 64 bytes left");
 assert_neq(_al_pc1, 0, "exhaust instrument: a request that fits succeeds");
 assert_eq(_al_pc2, 0, "exhaust instrument: the first request past it is refused");
 assert_eq(_al_pcl, 0, "exhaust instrument: the 64 bytes were spent and the refusal took none");
 assert_neq(_al_pc3, 0, "exhaust instrument: the heap opens again afterwards");
 assert_eq(_al_res1 == 1 && _al_rs == 1, 1,
-  "exhaust instrument: the heap resumes in its own chunk, where it left off, every saved pointer back");
+  "exhaust instrument: the open heap took nothing under the scope and serves the next request");
 # vec_new's footprint, header and request count, from the allocator alone (3.4.1): 152, 24
 # and 2 under cyrius 6.7.18. Its boundaries must be 0, the header, the whole: the header is
 # its first request and the data block its second, which the 2^300 case below relies on.
@@ -10622,13 +10576,11 @@ var _i5_alloc_keep = ALLOC_MAX;
 # never faults or exits. `_al_exhaust_after` refuses by size, so a refused request stays refused
 # for every later one as large; a production refusal (an mmap) need not repeat (scripts/
 # mutation-test.sh, MASKED). This instrument refuses by COUNT: the k-th request of the call only
-# (mode 0), or the k-th and every later one (mode 1). It overrides lib/alloc.cyr's two lock
-# functions, which alloc calls around its chunk test (last definition wins, hence the compiler's
-# "duplicate fn" lines for this file; nothing in this suite runs a second thread): acquire makes
-# the armed request miss the chunk with the new-chunk mmap refused, as `_al_exhaust_after` does,
-# and release puts both back. If the stdlib stops calling them the overrides go silent, and the
-# first assertions below fail. Each case answers 0 (the designed failure), 1 (the answer the
-# open heap gives, bit for bit) or 2 (anything else, or the designed failure's outputs not as
+# (mode 0), or the k-th and every later one (mode 1). It is an Allocator over the open heap,
+# put in alloc()'s way by alloc_push from _i5_arm to _i5_off (3.6.0; through 3.5.0 it replaced
+# lib/alloc.cyr's two lock functions and moved its private heap end, which 6.7.24 does not
+# refuse through). Each case answers 0 (the designed failure), 1 (the answer the open heap
+# gives, bit for bit) or 2 (anything else, or the designed failure's outputs not as
 # they should be).
 # The full sweep, every public entry over every suite's calls, each refusal in a child process,
 # is a scratch instrument; this group holds each entry it convicted.
@@ -10637,45 +10589,38 @@ var _i5_k = 0;
 var _i5_mode = 0;
 var _i5_n = 0;
 var _i5_hit = 0;
-var _i5_armed = 0;
-var _i5_end = 0;
-var _i5_gr = 0;
-var _i5_sm = 0;
-fn _alloc_lock_acquire(): i64 {
+# Request n bytes: 0 where it is the refused one, else the open heap's (alloc_push's scope is
+# off while this runs, so alloc here is the global heap).
+fn _i5_take(st, n) {
     if (_i5_k != 0) {
         _i5_n = _i5_n + 1;
         if (_i5_n == _i5_k || (_i5_mode == 1 && _i5_n > _i5_k)) {
             _i5_hit = _i5_hit + 1;
-            _i5_end = _heap_end;
-            _i5_gr = load64(_al_gs(0));
-            _i5_sm = load64(_al_gs(1));
-            _heap_end = _heap_ptr;
-            store64(_al_gs(0), 0x4000_0000_0000_0000);
-            store64(_al_gs(1), 0x4000_0000_0000_0000);
-            _i5_armed = 1;
+            return 0;
         }
     }
-    return 0;
+    return alloc(n);
 }
-fn _alloc_lock_release(): i64 {
-    if (_i5_armed == 1) {
-        _heap_end = _i5_end;
-        store64(_al_gs(0), _i5_gr);
-        store64(_al_gs(1), _i5_sm);
-        _i5_armed = 0;
-    }
-    return 0;
+# A growth through the vtable is one request, then the copy.
+fn _i5_grow(st, p, was, n) {
+    var q = _i5_take(st, n);
+    if (q == 0) { return 0; }
+    if (was < n) { memcpy(q, p, was); } else { memcpy(q, p, n); }
+    return q;
 }
+fn _i5_free(st, p) { return 0; }
+fn _i5_reset(st) { return 0; }
+var _i5_al = allocator_new(&_i5_take, &_i5_grow, &_i5_free, &_i5_reset, 0);
 fn _i5_arm(k, mode) {
     _i5_n = 0;
     _i5_hit = 0;
     _i5_mode = mode;
     _i5_k = k;
-    return 0;
+    return alloc_push(_i5_al);
 }
 fn _i5_off() {
     _i5_k = 0;
-    return 0;
+    return alloc_pop();
 }
 # The instrument, on bare requests.
 _i5_arm(2, 0);
@@ -10684,7 +10629,7 @@ var _i5_cb = alloc(8);
 var _i5_cc = alloc(8);
 _i5_off();
 assert_neq(_i5_ca, 0, "INS5 instrument: request 1 granted");
-assert_eq(_i5_cb, 0, "INS5 instrument: request 2 refused (the stdlib still calls its lock, or this reads 0 hits)");
+assert_eq(_i5_cb, 0, "INS5 instrument: request 2 refused (alloc still goes through the scope, or this reads 0 hits)");
 assert_neq(_i5_cc, 0, "INS5 instrument: mode 0 grants the next one");
 assert_eq(_i5_hit, 1, "INS5 instrument: one refusal");
 _i5_arm(2, 1);

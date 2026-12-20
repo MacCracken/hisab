@@ -9,7 +9,7 @@ differential geometry, symbolic algebra.
 - **Type**: Cyrius library + CLI (math toolkit)
 - **License**: GPL-3.0-only
 - **Language**: Cyrius (sovereign systems language, compiled by cycc)
-- **Toolchain**: Cyrius 6.7.18 (`cyrius.cyml: cyrius = "6.7.18"`)
+- **Toolchain**: Cyrius 6.7.24 (`cyrius.cyml: cyrius = "6.7.24"`)
 - **Version**: SemVer, version file at `VERSION` (manifest pulls via `${file:VERSION}`)
 - **Status**: kept elsewhere on purpose. Current numbers (suite counts, gates, toolchain,
   consumer pins) live in `docs/development/roadmap.md` § Current and § Consumers, the bundle size
@@ -200,8 +200,8 @@ VERSION              — single source of truth for version
 - **Allocate through the scope.** In `src/`, allocate only with `hisab_alloc`, `hisab_vec_new`
   and an `_a` stdlib call given `hisab_allocator()`, never `alloc`, `vec_new`, `default_alloc` or a
   stdlib call that takes the global heap. Otherwise a caller's `hisab_alloc_scope` cannot contain
-  it. `check-heap-globals.sh`'s scope rule refuses a direct one; `SCOPE_EXEMPT` names the four
-  ganita calls the scope cannot reach (3.4.2)
+  it. `check-heap-globals.sh`'s scope rule refuses a direct one; `SCOPE_EXEMPT` names the three
+  ganita calls the scope cannot reach (3.4.2; four until ganita 1.5.1)
 - **str_builder** for formatting — avoid temporary allocations
 - **Enums for constants** — an enum member is an immediate folded at compile time; a `var`
   global is a memory load needing a **relocation per reference** (the saving is in `fixup_table`
@@ -370,7 +370,7 @@ The release in parentheses holds the evidence in `CHANGELOG.md`.
 
 ## CI / Release
 
-- **Toolchain pin**: `cyrius = "6.7.18"` in `cyrius.cyml`. CI and release both grep the manifest;
+- **Toolchain pin**: `cyrius = "6.7.24"` in `cyrius.cyml`. CI and release both grep the manifest;
   no versions are hardcoded in YAML
 - **Toolchain install**: both workflows pipe the pin into the **upstream installer**
   (`curl -sSf .../cyrius/main/scripts/install.sh | CYRIUS_VERSION="$PIN" sh`), which verifies the

@@ -361,10 +361,12 @@ fi
 #     fn, and claim 5 fails any bundle where a non-public declaration follows a
 #     `public enum`, which closes the class on 6.6.2/6.6.3 without needing them.
 KNOWN_LEAKS=""
-out=$(cyrius check --with-deps consumer_private.cyr 2>&1 || true)
-python3 - "$T" "$out" "$KNOWN_LEAKS" <<'EOF' > exactness_report
+# Through a file: cyrius 6.7.24's refusals pass the 128 KB Linux allows one argument (3.6.0).
+cyrius check --with-deps consumer_private.cyr > exactness_out 2>&1 || true
+python3 - "$T" exactness_out "$KNOWN_LEAKS" <<'EOF' > exactness_report
 import re, sys
-T, out, known = sys.argv[1], sys.argv[2], set(sys.argv[3].split())
+T, known = sys.argv[1], set(sys.argv[3].split())
+out = open(sys.argv[2], encoding='utf-8', errors='replace').read()
 refused = set(re.findall(r"'([^']+)' is private", out))
 probed = []
 for l in open(f'{T}/consumer_private.cyr'):

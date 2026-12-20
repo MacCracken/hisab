@@ -211,9 +211,10 @@ public fn hisab_is_err(code) {
 # WHAT IT COVERS: every `alloc` site in src/ (hisab_alloc), every vec hisab creates or grows
 # (hisab_vec_new, vec_push_a(hisab_allocator(), ...)), and every Str the symbolic modules
 # build. WHAT IT DOES NOT: memory ganita's own routines take (`ganita_mat_new`,
-# `ganita_mat_copy`, `ganita_mat_svd` and `ganita_mat_lu_solve` allocate with `alloc` inside
-# ganita, and ganita's matrix is ganita's to lay out). Eight public functions reach them and
-# still take global heap under a scope, and the ganita matrices they return live there:
+# `ganita_mat_copy` and `ganita_mat_svd` allocate with `alloc` inside ganita, as
+# `ganita_mat_lu_solve` did through ganita 1.2.15; ganita's matrix is ganita's to lay out).
+# Eight public functions reach them and still take global heap under a scope, and the ganita
+# matrices they return live there:
 # `inertia_box`, `inertia_sphere`, `mat_new_guarded`, `svd_compute_checked`, `svd_truncated`
 # (linalg_ext), `eigen_qr`, `svd_golub_kahan` (linalg_precision) and
 # `opt_levenberg_marquardt` (optimize). Nothing else in hisab calls an allocating stdlib
@@ -463,6 +464,30 @@ public fn f64_fmod(x, y) {
     # [measured: scratch mutation run, not reproducible in-tree, 2026-10-03; cycc 6.6.14]
     if (ey >= 1) { return sx | (ey << 52) | (mx & 0x000F_FFFF_FFFF_FFFF); }
     return sx | (mx >> (1 - ey));
+}
+
+# hisab_max(a, b) / hisab_min(a, b) -- b unless a is strictly greater / less. One ordered
+# comparison, so the operands are not interchangeable and hisab relies on which is which:
+#   - a NaN as b is returned, bit for bit: a slab parameter, a distance or an endpoint that
+#     read NaN stays the answer (D034);
+#   - a NaN as a is dropped and b returned: a running value's first real reading wins;
+#   - equal operands give b, so max(+0, -0) is -0 and max(-0, +0) is +0.
+# ⛔ 3.5.0 AND EARLIER CALLED THE STDLIB'S f64_max / f64_min, whose bodies were these until
+# cyrius 6.7.21 made them ignore a NaN on EITHER side (Rust's rule). On such a pin a box with a
+# NaN corner was hit: geo_ray_aabb from (-1, -1, -1) along (1, 1, 1)/sqrt(3) at a box from
+# (0, 0, NaN) answered 3FFBB67AE8584CAB (sqrt 3) for the NaN it gives on 6.7.18, and
+# sdf_union(1, NaN) answered 1. These are hisab's own, so the rule does not move with the pin.
+# [measured: scratch probe on the 3.5.0 bundle under 6.7.18, 6.7.20, 6.7.21 and 6.7.24, 2026-12-20]
+public fn hisab_max(a, b) {
+    if (f64_gt(a, b) == 1) { return a; }
+    return b;
+}
+
+# The smaller of a and b, by hisab_max's rule: b unless a is strictly less (a NaN b is kept, a
+# NaN a is dropped, equal operands give b).
+public fn hisab_min(a, b) {
+    if (f64_lt(a, b) == 1) { return a; }
+    return b;
 }
 
 # copysign(x, y) -- magnitude of x, sign of y.
@@ -833,7 +858,7 @@ fn _hvec2_lerp_wide(a, b, t, r) {
 
 # vec3.cyr -- 3D f64 vector type
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/vec3.cyr" after what it requires
-# Requires: src/error.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Heap-allocated: { x: f64, y: f64, z: f64 } = 24 bytes
 #
@@ -1089,8 +1114,8 @@ fn _hvec3_len_scaled(v) {
     var x = HVec3_x(v);
     var y = HVec3_y(v);
     var z = HVec3_z(v);
-    var mx = f64_max(f64_max(f64_abs(x), f64_abs(y)), f64_abs(z));
-    # ⚠ 3.3.3 — NaN NEVER REACHES HERE, and this exit depends on that. `f64_max` drops a
+    var mx = hisab_max(hisab_max(f64_abs(x), f64_abs(y)), f64_abs(z));
+    # ⚠ 3.3.3 — NaN NEVER REACHES HERE, and this exit depends on that. `hisab_max` drops a
     # NaN in x or y and `f64_gt(mx, 0) == 0` is TRUE for NaN, so called directly this
     # helper gives (NaN, 0, 0) a length of 0. It is not called: a NaN makes the caller's
     # sum NaN, which is neither `< F64_TINY` nor `+Inf`, so `hvec3_length` returns
@@ -1291,7 +1316,8 @@ fn _hvec3_lerp_wide(a, b, t, r) {
 # ================================================================
 
 # ⛔ 3.3.3 — STDLIB `f64_min` / `f64_max` ANSWER FOR THE ARGUMENT ORDER, NOT THE
-# VALUES. `f64_min(a, b)` is `a < b ? a : b`, so whenever that compare is false it
+# VALUES (below cyrius 6.7.21; from it they drop a NaN on either side, and hisab's own
+# hisab_min / hisab_max keep this rule). `f64_min(a, b)` is `a < b ? a : b`, so whenever that compare is false it
 # returns b: a NaN in a is dropped and a NaN in b is kept, and of two zeros b's sign
 # wins. Componentwise, hvec3_min((NaN,0,0), (1,0,0)).x was 1 but
 # hvec3_min((1,0,0), (NaN,0,0)).x was NaN, hvec3_max the same, and
@@ -1393,7 +1419,7 @@ public fn hvec3_reject(v, d) {
 # vector). v must be finite. `mx >> 52` is mx's biased exponent, 0 for a subnormal
 # (p = 1023 then). 2^p goes on as two normal powers of two, because 2^-1023 is not one.
 fn _hvec3_pow2_copy(v, o) {
-    var mx = f64_max(f64_max(f64_abs(HVec3_x(v)), f64_abs(HVec3_y(v))), f64_abs(HVec3_z(v)));
+    var mx = hisab_max(hisab_max(f64_abs(HVec3_x(v)), f64_abs(HVec3_y(v))), f64_abs(HVec3_z(v)));
     var p = 1023 - (mx >> 52);
     var h = p / 2;
     var f1 = (1023 + h) << 52;
@@ -1466,7 +1492,7 @@ fn _hvec3_dd_dot(w, o) {
 # with one Newton correction.
 fn _hvec3_dd_norm(c, r) {
     var h0 = load64(c); var h1 = load64(c + 16); var h2 = load64(c + 32);
-    var mx = f64_max(f64_max(f64_abs(h0), f64_abs(h1)), f64_abs(h2));
+    var mx = hisab_max(hisab_max(f64_abs(h0), f64_abs(h1)), f64_abs(h2));
     if (f64_eq(mx, 0) == 1) {
         store64(r, 0);
         store64(r + 8, 0);
@@ -1664,7 +1690,7 @@ public fn hvec3_angle_checked(a, b) {
 
 # vec4.cyr -- 4D f64 vector type
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/vec4.cyr" after what it requires
-# Requires: src/error.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Heap-allocated: { x: f64, y: f64, z: f64, w: f64 } = 32 bytes
 #
@@ -1822,7 +1848,7 @@ fn _hvec4_len_scaled(v) {
     var y = HVec4_y(v);
     var z = HVec4_z(v);
     var w = HVec4_w(v);
-    var mx = f64_max(f64_max(f64_max(f64_abs(x), f64_abs(y)), f64_abs(z)), f64_abs(w));
+    var mx = hisab_max(hisab_max(hisab_max(f64_abs(x), f64_abs(y)), f64_abs(z)), f64_abs(w));
     # ⚠ 3.3.3 — NaN never reaches here; see `_hvec3_len_scaled`. Called directly, this
     # max drops a NaN in x, y or z and the exit returns 0; `hvec4_length` routes a NaN
     # to its sqrt(NaN) fast path instead, and tests/abuse.tcyr pins that per slot.
@@ -1950,7 +1976,7 @@ public fn hvec4_normalize_checked(v) {
 
 # quat.cyr -- quaternion type for 3D rotations
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/quat.cyr" after what it requires
-# Requires: src/error.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Heap-allocated: { x: f64, y: f64, z: f64, w: f64 } = 32 bytes
 # Convention: w is the scalar part, (x, y, z) is the vector part.
@@ -2157,7 +2183,7 @@ public fn hquat_length_sq(q) { return hquat_dot(q, q); }
 #must_use
 fn _hquat_len_scaled(q) {
     var x = HQuat_x(q); var y = HQuat_y(q); var z = HQuat_z(q); var w = HQuat_w(q);
-    var mx = f64_max(f64_max(f64_abs(x), f64_abs(y)), f64_max(f64_abs(z), f64_abs(w)));
+    var mx = hisab_max(hisab_max(f64_abs(x), f64_abs(y)), hisab_max(f64_abs(z), f64_abs(w)));
     # ⚠ 3.3.3 — NaN never reaches here; see `_hvec3_len_scaled`. Called directly, this
     # max drops a NaN in x, y or z and the exit returns 0; `hquat_length` routes a NaN
     # to its sqrt(NaN) fast path instead, and tests/abuse.tcyr pins that per slot.
@@ -2386,8 +2412,8 @@ public fn hquat_inverse_checked(q) {
     # 3.5.0: a 0 handle reaches here (|q|^2 is `hquat_dot`'s NaN), off the fast path.
     if (q == 0) { return Err(HSB_ERR_INVALID_INPUT); }
     if (_hquat_finite(q) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
-    var mx = f64_max(f64_max(f64_abs(HQuat_x(q)), f64_abs(HQuat_y(q))),
-      f64_max(f64_abs(HQuat_z(q)), f64_abs(HQuat_w(q))));
+    var mx = hisab_max(hisab_max(f64_abs(HQuat_x(q)), f64_abs(HQuat_y(q))),
+      hisab_max(f64_abs(HQuat_z(q)), f64_abs(HQuat_w(q))));
     if (f64_eq(mx, 0) == 1) { return Err(HSB_ERR_DIVISION_BY_ZERO); }
     var p = 1023 - (mx >> 52);
     var h = p / 2;
@@ -2866,7 +2892,8 @@ public fn hquat_slerp(a, b, t) {
 
 # mat3.cyr -- 3x3 f64 matrix type
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/mat3.cyr" after what it requires
-# Requires: src/error.cyr, src/quat.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/quat.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 #
 # Column-major flat allocation: 9 f64 values = 72 bytes.
 # Layout: col0[3], col1[3], col2[3]
@@ -3531,7 +3558,7 @@ public fn m3_inverse_checked(m) {
             certified = 1;
         }
         if (certified == 0 && f64_ge(pm, _M3_DD_LO) == 1
-          && f64_ge(pm, f64_mul(f64_max(f64_max(f64_abs(m00), f64_abs(m10)), f64_abs(m20)), _M3_PM_LO)) == 1) {
+          && f64_ge(pm, f64_mul(hisab_max(hisab_max(f64_abs(m00), f64_abs(m10)), f64_abs(m20)), _M3_PM_LO)) == 1) {
             # Every entry split into halves of at most 26 significant bits (Dekker), x = xh + xl.
             var t00 = f64_mul(m00, _M3_SPLIT); var h00 = f64_sub(t00, f64_sub(t00, m00)); var l00 = f64_sub(m00, h00);
             var t01 = f64_mul(m01, _M3_SPLIT); var h01 = f64_sub(t01, f64_sub(t01, m01)); var l01 = f64_sub(m01, h01);
@@ -4527,7 +4554,7 @@ public fn m3_normal_matrix_cof(m) {
     # 2^-49 P (the first 3.4.0 review's clause; the inverse's screen of every entry cost 13 ns
     # here, and only the determinant's sign is at stake).
     # [measured: scratch misc.bcyr, integ-snap7 and this tree interleaved x 3, 2026-10-31; cycc 6.7.9]
-    var mrow = f64_max(f64_max(f64_abs(m00), f64_abs(m10)), f64_abs(m20));
+    var mrow = hisab_max(hisab_max(f64_abs(m00), f64_abs(m10)), f64_abs(m20));
     var sg = 0;
     if (f64_ge(pm, _M3_PM_LO) == 1 && f64_le(pm, _M3_PM_HI) == 1 && f64_ge(pm, f64_mul(mrow, _M3_UFL)) == 1
       && f64_gt(f64_abs(det), f64_mul(pm, _M3_SIGN)) == 1) {
@@ -4662,8 +4689,8 @@ public fn m3_frobenius(m) {
 
 # mat4.cyr -- 4x4 f64 matrix type
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/mat4.cyr" after what it requires
-# Requires: src/error.cyr, src/quat.cyr, src/vec3.cyr, src/vec4.cyr
-#           (stdlib resolves via cyrius.cyml [deps]; f64_util not since 3.3.4 retired its f64_tan)
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/quat.cyr, src/vec3.cyr, src/vec4.cyr
+#   (stdlib resolves via cyrius.cyml [deps]; f64_util through vec3, for hisab_max)
 #
 # Column-major flat allocation: 16 f64 values = 128 bytes.
 # Layout: col0[4], col1[4], col2[4], col3[4]
@@ -6128,8 +6155,8 @@ fn _m4_dot_eye(a, eye) {
 
 # transforms.cyr -- 2D/3D transforms, interpolation, projections
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/transforms.cyr" after what it requires
-# Requires: src/error.cyr, src/mat4.cyr, src/quat.cyr, src/vec2.cyr, src/vec3.cyr, src/vec4.cyr
-#           (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/mat4.cyr, src/quat.cyr, src/vec2.cyr,
+#   src/vec3.cyr, src/vec4.cyr (stdlib resolves via cyrius.cyml [deps])
 
 # ================================================================
 # Transform2D: position (Vec2), rotation (f64 radians), scale (Vec2)
@@ -7264,7 +7291,8 @@ fn _t3d_any_inf(v) {
 
 # color.cyr -- color space conversions, compositing, tone mapping
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/color.cyr" after what it requires
-# Requires: src/error.cyr, src/vec3.cyr, src/vec4.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec3.cyr, src/vec4.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 
 # ================================================================
 # sRGB <-> linear
@@ -9710,7 +9738,7 @@ public fn gamma_5() {
 
 # interval.cyr -- interval arithmetic for verified numerics
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/interval.cyr" after what it requires
-# Requires: no other hisab module (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/f64_util.cyr, src/heap.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Closed interval [lo, hi]. Operations propagate bounds, rounded outward (3.3.4): the
 # lower endpoint toward -Infinity and the upper toward +Infinity.
@@ -10145,13 +10173,13 @@ fn _ivl_corners(op, a, b) {
         p3 = _ivl_div_pt(ah, bl);
         p4 = _ivl_div_pt(ah, bh);
     }
-    # A NaN corner comes only from a NaN endpoint; f64_min/f64_max would drop it.
+    # A NaN corner comes only from a NaN endpoint; hisab_min/hisab_max would drop it.
     if (f64_eq(p1, p1) == 0) { return ivl_new(p1, p1); }
     if (f64_eq(p2, p2) == 0) { return ivl_new(p2, p2); }
     if (f64_eq(p3, p3) == 0) { return ivl_new(p3, p3); }
     if (f64_eq(p4, p4) == 0) { return ivl_new(p4, p4); }
-    var lo = f64_min(f64_min(p1, p2), f64_min(p3, p4));
-    var hi = f64_max(f64_max(p1, p2), f64_max(p3, p4));
+    var lo = hisab_min(hisab_min(p1, p2), hisab_min(p3, p4));
+    var hi = hisab_max(hisab_max(p1, p2), hisab_max(p3, p4));
     var dl = 0;
     if (f64_eq(p1, lo) == 1 && _ivl_dir(op, al, bl, p1) > 0) { dl = 1; }
     if (dl == 0 && f64_eq(p2, lo) == 1 && _ivl_dir(op, al, bh, p2) > 0) { dl = 1; }
@@ -10259,7 +10287,7 @@ public fn ivl_div(a, b) {
     var bl = Interval_lo(b); var bh = Interval_hi(b);
 
     # A NaN endpoint of a goes to the corners, which give [NaN, NaN] (3.3.7, see
-    # ivl_new): below, f64_min and f64_max drop it, and the [0, 0] divisor's entire line
+    # ivl_new): below, hisab_min and hisab_max drop it, and the [0, 0] divisor's entire line
     # ignores it ([NaN, 1] / [0, 1] was [1, +Inf]). A NaN endpoint of b fails the
     # straddle test and reaches the corners already.
     if (f64_eq(al, al) == 1 && f64_eq(ah, ah) == 1 && f64_le(bl, 0) == 1 && f64_ge(bh, 0) == 1) {
@@ -10281,15 +10309,19 @@ public fn ivl_div(a, b) {
             # y in [bl, 0): the endpoint pairs x / bl, and x * (-Inf) for y -> 0-
             var n1 = _ivl_mul_pt(al, _IVL_F64_NEG_INF);
             var n3 = _ivl_mul_pt(ah, _IVL_F64_NEG_INF);
-            lo = f64_min(lo, f64_min(f64_min(n1, _ivl_div_rnd(al, bl, 0)), f64_min(n3, _ivl_div_rnd(ah, bl, 0))));
-            hi = f64_max(hi, f64_max(f64_max(n1, _ivl_div_rnd(al, bl, 1)), f64_max(n3, _ivl_div_rnd(ah, bl, 1))));
+            lo = hisab_min(lo,
+              hisab_min(hisab_min(n1, _ivl_div_rnd(al, bl, 0)), hisab_min(n3, _ivl_div_rnd(ah, bl, 0))));
+            hi = hisab_max(hi,
+              hisab_max(hisab_max(n1, _ivl_div_rnd(al, bl, 1)), hisab_max(n3, _ivl_div_rnd(ah, bl, 1))));
         }
         if (has_pos == 1) {
             # y in (0, bh]: the endpoint pairs x / bh, and x * (+Inf) for y -> 0+
             var q2 = _ivl_mul_pt(al, _IVL_F64_POS_INF);
             var q4 = _ivl_mul_pt(ah, _IVL_F64_POS_INF);
-            lo = f64_min(lo, f64_min(f64_min(_ivl_div_rnd(al, bh, 0), q2), f64_min(_ivl_div_rnd(ah, bh, 0), q4)));
-            hi = f64_max(hi, f64_max(f64_max(_ivl_div_rnd(al, bh, 1), q2), f64_max(_ivl_div_rnd(ah, bh, 1), q4)));
+            lo = hisab_min(lo,
+              hisab_min(hisab_min(_ivl_div_rnd(al, bh, 0), q2), hisab_min(_ivl_div_rnd(ah, bh, 0), q4)));
+            hi = hisab_max(hi,
+              hisab_max(hisab_max(_ivl_div_rnd(al, bh, 1), q2), hisab_max(_ivl_div_rnd(ah, bh, 1), q4)));
         }
         return ivl_new(lo, hi);
     }
@@ -10317,9 +10349,9 @@ public fn ivl_abs(iv) {
     if (f64_eq(ah, ah) == 0) { return ivl_new(ah, ah); }
     if (f64_eq(al, al) == 0) { return ivl_new(al, al); }
     if (ivl_contains(iv, 0) == 1) {
-        return ivl_new(0, f64_max(al, ah));
+        return ivl_new(0, hisab_max(al, ah));
     }
-    return ivl_new(f64_min(al, ah), f64_max(al, ah));
+    return ivl_new(hisab_min(al, ah), hisab_max(al, ah));
 }
 
 # sqrt(x) rounded down (up = 0) or up (up = 1), for x >= 0. f64_sqrt is correctly
@@ -10504,7 +10536,7 @@ public fn ivl_sin(iv) {
     # which the span test above covers): w is NaN, and so would be every k-bound.
     # sin covers [-1, 1] there as on the clamped form.
     if (f64_eq(a, b) == 1 && f64_lt(f64_abs(a), _IVL_F64_POS_INF) == 0) { return ivl_new(f64_neg(F64_ONE), F64_ONE); }
-    # ⛔ 3.3.6 — A NaN LOWER ENDPOINT WAS DROPPED. f64_min and f64_max below return their
+    # ⛔ 3.3.6 — A NaN LOWER ENDPOINT WAS DROPPED. hisab_min and hisab_max below return their
     # second operand beside a NaN first one, so [NaN, 1] came back as sin([1, 1]) widened,
     # while [1, NaN] gave [s, s] with s = f64_sin(NaN), the NaN quieted. A NaN endpoint now
     # gives that [s, s] on either side, the NaN corner rule of ivl_mul (_ivl_corners): no
@@ -10525,11 +10557,11 @@ public fn ivl_sin(iv) {
     if (_ivl_sin_trusted() == 0) { return ivl_new(f64_neg(F64_ONE), F64_ONE); }
     var sa = f64_sin(a);
     var sb = f64_sin(b);
-    var lo = f64_min(_ivl_tr_dn(sa, a), _ivl_tr_dn(sb, b));
-    var hi = f64_max(_ivl_tr_up(sa, a), _ivl_tr_up(sb, b));
+    var lo = hisab_min(_ivl_tr_dn(sa, a), _ivl_tr_dn(sb, b));
+    var hi = hisab_max(_ivl_tr_up(sa, a), _ivl_tr_up(sb, b));
 
     # The k-range tests run in rounded arithmetic; each bound moves outward by mu.
-    var mu = f64_mul(f64_add(f64_max(f64_abs(a), f64_abs(b)), _IVL_FOUR), _IVL_TWO_M53);
+    var mu = f64_mul(f64_add(hisab_max(f64_abs(a), f64_abs(b)), _IVL_FOUR), _IVL_TWO_M53);
 
     # Maximum (+1) at PI/2 + 2k*PI: contained iff some integer k satisfies
     # (a - PI/2)/TAU <= k <= (b - PI/2)/TAU.
@@ -12309,7 +12341,7 @@ public fn ad_grad_into(t, root, ids, n, out) {
 
 # tensor.cyr -- N-dimensional tensor algebra
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/tensor.cyr" after what it requires
-# Requires: no other hisab module (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/heap.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Dense tensor: flat f64 array with shape metadata.
 # Layout: { rank: i64, shape_ptr: i64, data_ptr: i64, total_size: i64 } = 32 bytes
@@ -12718,7 +12750,8 @@ public fn levi_civita_4(i, j, k, l) {
 
 # geo.cyr -- geometric primitives, intersection tests, and closest-point queries
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/geo.cyr" after what it requires
-# Requires: src/error.cyr, src/quat.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/quat.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 #
 # Convention: intersection functions return 0 on miss, positive f64 t on hit.
 # Overlap tests return 1 (true) or 0 (false).
@@ -13946,7 +13979,7 @@ public fn geo_segment_distance_to_point(seg, point) {
 # FACE-REPORTING VARIANTS (2.10.1)
 # ----------------------------------------------------------------
 #
-# `geo_ray_aabb` and `geo_ray_obb` pick their answer through f64_max / f64_min
+# `geo_ray_aabb` and `geo_ray_obb` pick their answer through hisab_max / hisab_min
 # across three slabs and then DISCARD which slab won. A differentiable caller
 # needs that back -- the derivative of t is per-face, and `src/geo_diff.cyr`
 # cannot form it from t alone -- and so does an ordinary caller that wants the
@@ -13954,7 +13987,7 @@ public fn geo_segment_distance_to_point(seg, point) {
 #
 # So each has a `_face` variant taking an out-pointer, with the plain entry point
 # becoming a one-line wrapper that passes 0. THE VALUE PATH IS UNCHANGED BY
-# CONSTRUCTION: the f64_max / f64_min calls are byte-for-byte what they were, the
+# CONSTRUCTION: the max / min calls are byte-for-byte what they were, the
 # face bookkeeping is additive, and every added line sits behind `if (out != 0)`,
 # so a non-differentiating caller pays one i64 compare per slab and nothing else.
 # The existing assertions gate that equivalence.
@@ -18166,7 +18199,7 @@ fn _geo_cross_dbl(p, q, d) {
 # strict-increase face and the equal-value tie per slab, the t_min = t_max tie, and the
 # return of the entry when it is at or after the origin, the exit when only that is,
 # the miss 0 otherwise. Among tied crossings the t kept is the later slab's, as
-# f64_max / f64_min keep it, which only decides the sign of a zero.
+# hisab_max / hisab_min keep it, which only decides the sign of a zero.
 fn _geo_slabs_exact(s, out) {
     var te[24];
     var tx[24];
@@ -18465,7 +18498,7 @@ public fn geo_ray_aabb_face(ray, aabb, out) {
         # Face bookkeeping, BEFORE the update so `t_min` still holds the running
         # value: a strict increase means this slab now owns the near face and any
         # earlier tie is void; exact equality means two slabs achieve it, which is
-        # an edge or corner hit. f64_max returns `t1` whenever t1 >= t_min, so
+        # an edge or corner hit. hisab_max returns `t1` whenever t1 >= t_min, so
         # `f64_gt(t1, t_min)` is exactly "this slab changed the answer".
         if (out != 0) {
             if (f64_gt(t1, t_min) == 1) {
@@ -18479,8 +18512,8 @@ public fn geo_ray_aabb_face(ray, aabb, out) {
             }
             else { if (f64_eq(t2, t_max) == 1) { tie_far = 1; } }
         }
-        t_min = f64_max(t_min, t1);
-        t_max = f64_min(t_max, t2);
+        t_min = hisab_max(t_min, t1);
+        t_max = hisab_min(t_max, t2);
         slabs = slabs + 1;
         # NaN-true: t_min < t_max fails for the miss, for the tie (which falls
         # through) and for a NaN this slab read, which leaves as t (D034, header).
@@ -18525,7 +18558,7 @@ public fn geo_ray_aabb_face(ray, aabb, out) {
         # Face bookkeeping, BEFORE the update so `t_min` still holds the running
         # value: a strict increase means this slab now owns the near face and any
         # earlier tie is void; exact equality means two slabs achieve it, which is
-        # an edge or corner hit. f64_max returns `t1` whenever t1 >= t_min, so
+        # an edge or corner hit. hisab_max returns `t1` whenever t1 >= t_min, so
         # `f64_gt(t1, t_min)` is exactly "this slab changed the answer".
         if (out != 0) {
             if (f64_gt(t1, t_min) == 1) {
@@ -18539,8 +18572,8 @@ public fn geo_ray_aabb_face(ray, aabb, out) {
             }
             else { if (f64_eq(t2, t_max) == 1) { tie_far = 1; } }
         }
-        t_min = f64_max(t_min, t1);
-        t_max = f64_min(t_max, t2);
+        t_min = hisab_max(t_min, t1);
+        t_max = hisab_min(t_max, t2);
         slabs = slabs + 1;
         if (f64_lt(t_min, t_max) == 0) {
             if (f64_gt(t_min, t_max) == 1) {
@@ -18588,7 +18621,7 @@ public fn geo_ray_aabb_face(ray, aabb, out) {
         # Face bookkeeping, BEFORE the update so `t_min` still holds the running
         # value: a strict increase means this slab now owns the near face and any
         # earlier tie is void; exact equality means two slabs achieve it, which is
-        # an edge or corner hit. f64_max returns `t1` whenever t1 >= t_min, so
+        # an edge or corner hit. hisab_max returns `t1` whenever t1 >= t_min, so
         # `f64_gt(t1, t_min)` is exactly "this slab changed the answer".
         if (out != 0) {
             if (f64_gt(t1, t_min) == 1) {
@@ -18602,8 +18635,8 @@ public fn geo_ray_aabb_face(ray, aabb, out) {
             }
             else { if (f64_eq(t2, t_max) == 1) { tie_far = 1; } }
         }
-        t_min = f64_max(t_min, t1);
-        t_max = f64_min(t_max, t2);
+        t_min = hisab_max(t_min, t1);
+        t_max = hisab_min(t_max, t2);
         slabs = slabs + 1;
         if (f64_lt(t_min, t_max) == 0) {
             if (f64_gt(t_min, t_max) == 1) {
@@ -19598,8 +19631,8 @@ public fn geo_ray_obb_face(ray, obb, out) {
             }
             else { if (f64_eq(t2, t_max) == 1) { tie_far = 1; } }
         }
-        t_min = f64_max(t_min, t1);
-        t_max = f64_min(t_max, t2);
+        t_min = hisab_max(t_min, t1);
+        t_max = hisab_min(t_max, t2);
         slabs = slabs + 1;
         # As in geo_ray_aabb_face. A miss before axis 2 can only have skipped a NaN
         # in a later half-extent: e0 and f0 read every origin, centre, direction and
@@ -19665,8 +19698,8 @@ public fn geo_ray_obb_face(ray, obb, out) {
             }
             else { if (f64_eq(t2, t_max) == 1) { tie_far = 1; } }
         }
-        t_min = f64_max(t_min, t1);
-        t_max = f64_min(t_max, t2);
+        t_min = hisab_max(t_min, t1);
+        t_max = hisab_min(t_max, t2);
         slabs = slabs + 1;
         if (f64_lt(t_min, t_max) == 0) {
             if (f64_gt(t_min, t_max) == 1) { return _geo_hvec3_nan(he); }
@@ -19724,8 +19757,8 @@ public fn geo_ray_obb_face(ray, obb, out) {
             }
             else { if (f64_eq(t2, t_max) == 1) { tie_far = 1; } }
         }
-        t_min = f64_max(t_min, t1);
-        t_max = f64_min(t_max, t2);
+        t_min = hisab_max(t_min, t1);
+        t_max = hisab_min(t_max, t2);
         slabs = slabs + 1;
         if (f64_lt(t_min, t_max) == 0) {
             if (f64_gt(t_min, t_max) == 1) { return 0; }
@@ -21462,7 +21495,7 @@ fn _geo_ray_capsule_branch0(ray, capsule, out) {
     # returned NaN.
     # ⚠ THE NaN EXIT AFTER THE SPHERE CASE IS THE OTHER HALF OF THE REPAIR. With
     # the exact zero alone the NaN reaches the body and is laundered there
-    # instead: `_geo_cap_accepts` is NaN-true as well, and `f64_min(NaN, t)`
+    # instead: `_geo_cap_accepts` is NaN-true as well, and `hisab_min(NaN, t)`
     # returns t. Measured with the exact zero alone: the NaN END comes out NaN but
     # tagged GEO_CAP_END_CAP, and a NaN START, (NaN,0,0)-(3,0,0) on the same ray —
     # NaN on 3.3.2, its sphere being centred on the NaN — becomes the end cap's
@@ -22308,7 +22341,7 @@ fn _geo_ray_capsule_branch0(ray, capsule, out) {
                         # the whole suite, which is what says the line is dead code
                         # rather than defensive symmetry.
                         # [measured: docs/development/issues/archived/2026-08-10-squared-epsilon-guards-in-geo-ray.md]
-                        best = f64_min(best, cyl_t2);
+                        best = hisab_min(best, cyl_t2);
                     }
                 }
             }
@@ -22455,7 +22488,7 @@ fn _geo_ray_capsule_branch0(ray, capsule, out) {
                         # see the barrel's roots above, and 3.5.0 deletes it.)
                         # [measured: rt340 span and dpal families (sweep.py), exact Fraction oracle, 2026-10-31]
                         if (f64_lt(best, tc) != 1) { branch = cap_br; }
-                        best = f64_min(best, tc);
+                        best = hisab_min(best, tc);
                     }
                 }
             }
@@ -23802,7 +23835,8 @@ public fn geo_barycentric_coords(tri, point) {
 
 # geo_advanced.cyr -- advanced geometry: GJK/EPA 3D, BVH, SDF, swept AABB/TOI, CGA
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/geo_advanced.cyr" after what it requires
-# Requires: src/error.cyr, src/geo.cyr, src/quat.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/geo.cyr, src/heap.cyr, src/quat.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 #
 # Ported from hisab rust-old/src/geo/{collision,spatial,sdf,cga}.rs
 #
@@ -24550,7 +24584,7 @@ fn _ga_mink_scaled(sup_a, shape_a, sup_b, shape_b, dir, s) {
     if (ax != 0) {
         # The mapped direction n / d, formed as n * (dmin / d) so that no component
         # overflows: each ratio is a power of two no larger than 1.
-        var dm = f64_min(HVec3_x(ax), f64_min(HVec3_y(ax), HVec3_z(ax)));
+        var dm = hisab_min(HVec3_x(ax), hisab_min(HVec3_y(ax), HVec3_z(ax)));
         var md = _ga_new(f64_mul(HVec3_x(dir), f64_div(dm, HVec3_x(ax))),
           f64_mul(HVec3_y(dir), f64_div(dm, HVec3_y(ax))), f64_mul(HVec3_z(dir), f64_div(dm, HVec3_z(ax))));
         ud = _toi_dir(md);
@@ -25016,14 +25050,14 @@ fn _ga_grow(e, n, b) {
 # into r: exact, as a power of two is. 1 when that is so, 0 when it cannot be (a non-finite
 # or subnormal largest entry, or a non-zero entry more than 2^150 below it, which the
 # products of _ga_det_exact would carry into the subnormals); an all-zero row is 1.
-# ⛔ 3.4.0 (review R2D) — f64_max drops a NaN (f64_max(NaN, b) is b), so a NaN in x or y
+# ⛔ 3.4.0 (review R2D) — hisab_max drops a NaN a (hisab_max(NaN, b) is b), so a NaN in x or y
 # was not the largest entry and the row was scaled as if it were not there: rows (1, NaN,
 # 0.5), (0.3, 1, 0.2), (0.1, 0.2, 1) gave _ga_det_exact a certain -1 and _ga_orient_o a
 # certain +1. A NaN in any entry is now 0, as a non-finite row is.
 # [measured: review-R2D note N1, and tests/modules_c.tcyr on this tree; 2026-10-31]
 fn _ga_row_unit(x, y, z, r) {
     if (f64_eq(x, x) == 0 || f64_eq(y, y) == 0 || f64_eq(z, z) == 0) { return 0; }
-    var m = f64_max(f64_abs(x), f64_max(f64_abs(y), f64_abs(z)));
+    var m = hisab_max(f64_abs(x), hisab_max(f64_abs(y), f64_abs(z)));
     store64(r, x);
     store64(r + 8, y);
     store64(r + 16, z);
@@ -25210,9 +25244,10 @@ fn _ga_tetra_certain_o(a, b, c, d) {
     var adz = f64_abs(dz);
     # _ga_det_sign's underflow term: every minor here is multiplied by a z entry, and the
     # largest |z| bounds each of them (the x and y maxima only widen it).
-    var uf = f64_mul(f64_add(f64_add(f64_max(f64_max(f64_abs(ax), f64_abs(bx)), f64_max(f64_abs(cx), f64_abs(dx))),
-          f64_max(f64_max(f64_abs(ay), f64_abs(by)), f64_max(f64_abs(cy), f64_abs(dy)))),
-        f64_add(f64_max(f64_max(aaz, abz), f64_max(acz, adz)), F64_ONE)), F64_TINY);
+    var uf = f64_mul(f64_add(f64_add(
+          hisab_max(hisab_max(f64_abs(ax), f64_abs(bx)), hisab_max(f64_abs(cx), f64_abs(dx))),
+          hisab_max(hisab_max(f64_abs(ay), f64_abs(by)), hisab_max(f64_abs(cy), f64_abs(dy)))),
+        f64_add(hisab_max(hisab_max(aaz, abz), hisab_max(acz, adz)), F64_ONE)), F64_TINY);
     # -det[b; c; d]
     var e0 = f64_add(f64_sub(f64_mul(bz, mcd), f64_mul(cz, mbd)), f64_mul(dz, mbc));
     var r0 = f64_add(f64_mul(f64_add(f64_add(f64_mul(abz, qcd), f64_mul(acz, qbd)), f64_mul(adz, qbc)),
@@ -25289,9 +25324,10 @@ fn _ga_tetra_margin(a, b, c, d, dl) {
     var abz = f64_abs(bz);
     var acz = f64_abs(cz);
     var adz = f64_abs(dz);
-    var uf = f64_mul(f64_add(f64_add(f64_max(f64_max(f64_abs(ax), f64_abs(bx)), f64_max(f64_abs(cx), f64_abs(dx))),
-          f64_max(f64_max(f64_abs(ay), f64_abs(by)), f64_max(f64_abs(cy), f64_abs(dy)))),
-        f64_add(f64_max(f64_max(aaz, abz), f64_max(acz, adz)), F64_ONE)), F64_TINY);
+    var uf = f64_mul(f64_add(f64_add(
+          hisab_max(hisab_max(f64_abs(ax), f64_abs(bx)), hisab_max(f64_abs(cx), f64_abs(dx))),
+          hisab_max(hisab_max(f64_abs(ay), f64_abs(by)), hisab_max(f64_abs(cy), f64_abs(dy)))),
+        f64_add(hisab_max(hisab_max(aaz, abz), hisab_max(acz, adz)), F64_ONE)), F64_TINY);
     var qab = f64_add(f64_abs(p1), f64_abs(p2));
     var qac = f64_add(f64_abs(p3), f64_abs(p4));
     var qad = f64_add(f64_abs(p5), f64_abs(p6));
@@ -25500,7 +25536,7 @@ fn _ga_hull_near(w) {
             var qx = f64_abs(f64_add(px, f64_mul(t, ex)));
             var qy = f64_abs(f64_add(py, f64_mul(t, ey)));
             var qz = f64_abs(f64_add(pz, f64_mul(t, ez)));
-            var qm = f64_max(qx, f64_max(qy, qz));
+            var qm = hisab_max(qx, hisab_max(qy, qz));
             var rd = f64_add(f64_mul(f64_add(_toi_vmax(p), _toi_vmax(r)), 0x3CC0000000000000),  # 2^-51
               0x0000000000000004);  # 4 * 2^-1074
             if (f64_le(f64_add(qm, rd), tau) == 1) { return 1; }
@@ -27049,7 +27085,7 @@ fn _epa_tetra_ok(seed) {
     var eref = f64_mul(la, f64_mul(lb, lc));
     if (f64_gt(eref, 0) == 0) { return 0; }
     if (f64_le(vol, f64_mul(EPSILON_F64, eref)) == 1) { return 0; }
-    var lmax = f64_max(la, f64_max(lb, lc));
+    var lmax = hisab_max(la, hisab_max(lb, lc));
     var margin = f64_mul(EPSILON_F64, lmax) ^ _GA_SIGN;
     var g1 = _epa_face_gap(a, b, c, d);
     if (f64_lt(g1, margin) == 1) { return 0; }
@@ -28009,15 +28045,15 @@ fn _ga_snap(sup_a, shape_a, sup_b, shape_b, offset, n, x0, t, out) {
     if (j2 != 0 && f64_gt(f64_mul(rho, t), tol) == 1) {
         var lj1 = hvec3_length(j1);
         var lj2 = hvec3_length(j2);
-        if (f64_lt(f64_mul(f64_max(lj1, lj2), 0x3F50000000000000), f64_min(lj1, lj2)) == 0) {  # 2^-10
+        if (f64_lt(f64_mul(hisab_max(lj1, lj2), 0x3F50000000000000), hisab_min(lj1, lj2)) == 0) {  # 2^-10
             _GA_SNAP_JUMPS = 1;
-        } elif (f64_lt(f64_mul(f64_min(lj1, lj2), f64_from(8)), f64_max(lj1, lj2)) == 1) {
+        } elif (f64_lt(f64_mul(hisab_min(lj1, lj2), f64_from(8)), hisab_max(lj1, lj2)) == 1) {
             var ks = ij2;
             if (f64_lt(lj1, lj2) == 1) { ks = ij1; }
             var mq = _epa_unit(_ga_add(n, _ga_scale(load64(pr + ks * 24 + 16), f64_mul(t, F64_HALF))));
             var jq = _ga_sub(_ga_sub(_toi_msup(sup_a, shape_a, sup_b, shape_b, offset, mq), x0),
               _ga_scale(_ga_sub(mq, n), rho));
-            if (f64_lt(f64_mul(hvec3_length(jq), f64_from(4)), f64_mul(f64_min(lj1, lj2), f64_from(3))) == 1) {
+            if (f64_lt(f64_mul(hvec3_length(jq), f64_from(4)), f64_mul(hisab_min(lj1, lj2), f64_from(3))) == 1) {
                 _GA_SNAP_JUMPS = 1;
             }
         }
@@ -28029,8 +28065,8 @@ fn _ga_snap(sup_a, shape_a, sup_b, shape_b, offset, n, x0, t, out) {
         var jpb = _ga_snap_jk(pr, kp + 1, x0, rho);
         var lpa = hvec3_length(jpa);
         var lpb = hvec3_length(jpb);
-        if (f64_gt(f64_min(lpa, lpb), tol) == 1 &&
-          f64_le(hvec3_length(_ga_add(jpa, jpb)), f64_mul(f64_max(lpa, lpb), _GA_F64_QUARTER)) == 1) {
+        if (f64_gt(hisab_min(lpa, lpb), tol) == 1 &&
+          f64_le(hvec3_length(_ga_add(jpa, jpb)), f64_mul(hisab_max(lpa, lpb), _GA_F64_QUARTER)) == 1) {
             _GA_SNAP_JUMPS = 1;
         }
     }
@@ -28376,7 +28412,7 @@ fn _ga_sup_scale(sup_a, shape_a, sup_b, shape_b, n) {
     var sc = _GA_MINK_S;
     if (sc != 0 && sc != F64_ONE) { ma = f64_div(ma, sc); }
     var ax = _GA_MINK_AXES;
-    if (ax != 0) { ma = f64_div(ma, f64_min(HVec3_x(ax), f64_min(HVec3_y(ax), HVec3_z(ax)))); }
+    if (ax != 0) { ma = f64_div(ma, hisab_min(HVec3_x(ax), hisab_min(HVec3_y(ax), HVec3_z(ax)))); }
     _GA_SNAP_SM = ma;
     _GA_SNAP_SMS = sc;
     _GA_SNAP_SMX = ax;
@@ -28791,7 +28827,7 @@ fn _epa_rf_hm(sup_a, shape_a, sup_b, shape_b, m) {
     var ax = _GA_MINK_AXES;
     var e = 0;
     for (var i = 0; i < 3; i = i + 1) {
-        var w = f64_max(f64_abs(load64(pa + i * 8)), f64_abs(load64(pb + i * 8)));
+        var w = hisab_max(f64_abs(load64(pa + i * 8)), f64_abs(load64(pb + i * 8)));
         var dv = sc;
         if (ax != 0) { dv = f64_mul(sc, load64(ax + i * 8)); }
         e = f64_add(e, f64_mul(f64_abs(load64(m + i * 8)), f64_div(w, dv)));
@@ -28833,7 +28869,7 @@ fn _epa_rf_crease(sup_a, shape_a, sup_b, shape_b, n, g, l1, kap, e, c, out_norma
     var reads = 0;
     for (var it = 0; it < 8 && f64_gt(est, 0x3CD0000000000000) == 1; it = it + 1) {  # 2^-50
         reads = 1;
-        var e2 = f64_min(e, f64_max(f64_mul(est, f64_from(16)), 0x3DB0000000000000));  # 2^-36
+        var e2 = hisab_min(e, hisab_max(f64_mul(est, f64_from(16)), 0x3DB0000000000000));  # 2^-36
         var u2 = _epa_unit(_ga_sub(gh, _ga_scale(n1, hvec3_dot(gh, n1))));
         var c2 = f64_sub(F64_ONE, f64_mul(F64_HALF, f64_mul(e2, e2)));
         var gq = _epa_rf_jump(sup_a, shape_a, sup_b, shape_b, _ga_scale(n1, c2), _ga_scale(u2, e2));
@@ -28870,7 +28906,7 @@ fn _epa_rf_crease(sup_a, shape_a, sup_b, shape_b, n, g, l1, kap, e, c, out_norma
     var dh = f64_abs(f64_sub(h2, pred));
     if (f64_le(dh, f64_mul(_GA_RF_E, f64_from(16))) == 0) {
         _toi_msup(sup_a, shape_a, sup_b, shape_b, _ga_zero(), _ga_neg3(n1));
-        var far = f64_max(_toi_vmax(_GA_MS_PA), _toi_vmax(_GA_MS_PB));
+        var far = hisab_max(_toi_vmax(_GA_MS_PA), _toi_vmax(_GA_MS_PB));
         # The points are in the shapes' units, dh in the call's. (Through CO7 they were compared as they
         # stood: at a call scale of 2^300 every fit passed, and an answer the fit moved a little was
         # kept from the closed forms: 69 of 6,000 balls by a rim up to 170 eps deep there, 0 at scale 1.)
@@ -29238,7 +29274,7 @@ fn _epa_sec_end(sup_a, shape_a, sup_b, shape_b, n, v, rho, a, sg, tol, out) {
         if (f64_gt(hvec3_length_sq(m), 0) == 0) { return 0; }
         var q2 = _epa_core_sup(sup_a, shape_a, sup_b, shape_b, m, rho);
         store64(out, e);
-        if (f64_gt(hvec3_dot(_ga_sub(q2, a), m), f64_max(tol, f64_mul(hvec3_length(e), 0x3F50000000000000))) == 0) {
+        if (f64_gt(hvec3_dot(_ga_sub(q2, a), m), hisab_max(tol, f64_mul(hvec3_length(e), 0x3F50000000000000))) == 0) {
             return m;  # 2^-10
         }
         q = q2;
@@ -29492,7 +29528,7 @@ fn _epa_core_retry(sup_a, shape_a, sup_b, shape_b, out_normal, out_depth) {
     _GA_RF_E = 0;
     var hd = _epa_rf_hm(sup_a, shape_a, sup_b, shape_b, load64(out_normal));
     var hm = _epa_rf_hm(sup_a, shape_a, sup_b, shape_b, m);
-    var hb = f64_sub(f64_min(d, hd), f64_mul(_GA_RF_E, f64_from(4)));
+    var hb = f64_sub(hisab_min(d, hd), f64_mul(_GA_RF_E, f64_from(4)));
     if (f64_lt(hm, hb) == 0) {
         var on: i64[1];
         var od: i64[1];
@@ -29599,7 +29635,7 @@ fn _epa_refine(sup_a, shape_a, sup_b, shape_b, seed, out_normal, out_depth, cap)
         # two overlap: demanding 1e-10 OF A 1e-6 DEPTH asks the hull to track a
         # radius-2 sphere to 1e-16 and simply burns the iteration budget. |p| is
         # a support point of the difference, so it is that body's own scale.
-        var tol = f64_mul(_GA_EPA_REL_TOL, f64_max(f64_abs(best_d), hvec3_length(p)));
+        var tol = f64_mul(_GA_EPA_REL_TOL, hisab_max(f64_abs(best_d), hvec3_length(p)));
         if (f64_le(f64_sub(best_d, lo), tol) == 1) {
             gap_end = f64_sub(best_d, lo);
             # The certificate is only meaningful while the lower bound is
@@ -31325,12 +31361,12 @@ fn _bvh_ray_hits_aabb(ray, aabb) {
         var x1 = f64_div(f64_sub(HVec3_x(bmin), ox), dx);
         var x2 = f64_div(f64_sub(HVec3_x(bmax), ox), dx);
         if (f64_le(x1, x2) == 1) {
-            t_min = f64_max(t_min, x1);
-            t_max = f64_min(t_max, x2);
+            t_min = hisab_max(t_min, x1);
+            t_max = hisab_min(t_max, x2);
             if (x2 == _GA_F64_POS_INF) { far = 1; }
         } elif (f64_gt(x1, x2) == 1) {
-            t_min = f64_max(t_min, x2);
-            t_max = f64_min(t_max, x1);
+            t_min = hisab_max(t_min, x2);
+            t_max = hisab_min(t_max, x1);
             if (x1 == _GA_F64_POS_INF) { far = 1; }
         } elif (_bvh_on_slab(ox, HVec3_x(bmin), HVec3_x(bmax)) == 0) {
             unknown = 1;
@@ -31355,12 +31391,12 @@ fn _bvh_ray_hits_aabb(ray, aabb) {
         var y1 = f64_div(f64_sub(HVec3_y(bmin), oy), dy);
         var y2 = f64_div(f64_sub(HVec3_y(bmax), oy), dy);
         if (f64_le(y1, y2) == 1) {
-            t_min = f64_max(t_min, y1);
-            t_max = f64_min(t_max, y2);
+            t_min = hisab_max(t_min, y1);
+            t_max = hisab_min(t_max, y2);
             if (y2 == _GA_F64_POS_INF) { far = 1; }
         } elif (f64_gt(y1, y2) == 1) {
-            t_min = f64_max(t_min, y2);
-            t_max = f64_min(t_max, y1);
+            t_min = hisab_max(t_min, y2);
+            t_max = hisab_min(t_max, y1);
             if (y1 == _GA_F64_POS_INF) { far = 1; }
         } elif (_bvh_on_slab(oy, HVec3_y(bmin), HVec3_y(bmax)) == 0) {
             unknown = 1;
@@ -31385,12 +31421,12 @@ fn _bvh_ray_hits_aabb(ray, aabb) {
         var z1 = f64_div(f64_sub(HVec3_z(bmin), oz), dz);
         var z2 = f64_div(f64_sub(HVec3_z(bmax), oz), dz);
         if (f64_le(z1, z2) == 1) {
-            t_min = f64_max(t_min, z1);
-            t_max = f64_min(t_max, z2);
+            t_min = hisab_max(t_min, z1);
+            t_max = hisab_min(t_max, z2);
             if (z2 == _GA_F64_POS_INF) { far = 1; }
         } elif (f64_gt(z1, z2) == 1) {
-            t_min = f64_max(t_min, z2);
-            t_max = f64_min(t_max, z1);
+            t_min = hisab_max(t_min, z2);
+            t_max = hisab_min(t_max, z1);
             if (z1 == _GA_F64_POS_INF) { far = 1; }
         } elif (_bvh_on_slab(oz, HVec3_z(bmin), HVec3_z(bmax)) == 0) {
             unknown = 1;
@@ -31798,15 +31834,15 @@ public fn sdf_box(point, center, half_extents) {
     var dx = HVec3_x(d);
     var dy = HVec3_y(d);
     var dz = HVec3_z(d);
-    # ⛔ 3.4.1 -- f64_max(NaN, 0) is 0, so without this a NaN anywhere was a finite distance.
+    # ⛔ 3.4.1 -- hisab_max(NaN, 0) is 0, so without this a NaN anywhere was a finite distance.
     if (f64_eq(dx, dx) == 0) { return dx; }
     if (f64_eq(dy, dy) == 0) { return dy; }
     if (f64_eq(dz, dz) == 0) { return dz; }
-    store64(&w, f64_max(dx, 0));
-    store64(&w + 8, f64_max(dy, 0));
-    store64(&w + 16, f64_max(dz, 0));
+    store64(&w, hisab_max(dx, 0));
+    store64(&w + 8, hisab_max(dy, 0));
+    store64(&w + 16, hisab_max(dz, 0));
     var outside = hvec3_length(&w);
-    var inside = f64_min(f64_max(dx, f64_max(dy, dz)), 0);
+    var inside = hisab_min(hisab_max(dx, hisab_max(dy, dz)), 0);
     return f64_add(outside, inside);
 }
 
@@ -31941,7 +31977,7 @@ public fn sdf_capsule(point, a, b, radius) {
         xm = mb;
     }
     if (half == 1) { rs = f64_mul(rs, F64_HALF); }
-    if (f64_lt(len, _GA_F64_POS_INF) == 1 && f64_ge(f64_max(lns, rs), 0x2030000000000000) == 1 &&
+    if (f64_lt(len, _GA_F64_POS_INF) == 1 && f64_ge(hisab_max(lns, rs), 0x2030000000000000) == 1 &&
       (f64_eq(den, 0) == 1 || f64_ge(den, 0x03F0000000000000) == 1)) {  # 2^-508; 2^-960
         var t2 = f64_mul(t, F64_TWO);
         var s1x = f64_mul(f64_abs(HVec3_x(ft)), f64_add(f64_abs(HVec3_x(ap)), f64_mul(t2, f64_abs(HVec3_x(ab)))));
@@ -31950,7 +31986,7 @@ public fn sdf_capsule(point, a, b, radius) {
         var s1 = f64_add(f64_add(s1x, s1y), s1z);
         var lhs = f64_add(f64_add(s1, f64_mul(f64_mul(lns, lns), 0x400C000000000000)),
           f64_mul(f64_mul(xm, xm), 0x3D43200000000000));  # 3.5; 1224 u
-        if (f64_le(lhs, f64_mul(f64_mul(f64_max(lns, rs), lns), 0x401C8F5C28F5C28F)) == 1) {  # 7.14
+        if (f64_le(lhs, f64_mul(f64_mul(hisab_max(lns, rs), lns), 0x401C8F5C28F5C28F)) == 1) {  # 7.14
             return f64_sub(len, radius);
         }
     }
@@ -32313,19 +32349,19 @@ fn _sdc_accurate(point, a, b, radius, hf) {
 # SDF header); otherwise exact.
 public fn sdf_union(d1, d2) {
     if (f64_eq(d1, d1) == 0) { return d1; }
-    return f64_min(d1, d2);
+    return hisab_min(d1, d2);
 }
 
 # Intersection of two SDF shapes: max(d1, d2); NaN when either is NaN.
 public fn sdf_intersection(d1, d2) {
     if (f64_eq(d1, d1) == 0) { return d1; }
-    return f64_max(d1, d2);
+    return hisab_max(d1, d2);
 }
 
 # Shape 1 minus shape 2: max(d1, -d2); NaN when either is NaN.
 public fn sdf_subtraction(d1, d2) {
     if (f64_eq(d1, d1) == 0) { return d1; }
-    return f64_max(d1, d2 ^ _GA_SIGN);
+    return hisab_max(d1, d2 ^ _GA_SIGN);
 }
 
 # Smooth union (the polynomial smooth minimum): with h = clamp(1/2 + (d2 - d1) / (2k), 0, 1),
@@ -36020,7 +36056,8 @@ public fn cga_rotor(ax, ay, az, angle) {
 
 # geo_diff.cyr -- differentiable ray-surface intersection (forward-mode jets)
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/geo_diff.cyr" after what it requires
-# Requires: src/error.cyr, src/geo.cyr, src/quat.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/geo.cyr, src/heap.cyr, src/quat.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 #
 # 2.10.0. Consumers that optimise THROUGH geometry -- differentiable rendering,
 # inverse problems, shape fitting -- need not just the hit parameter `t` but its
@@ -37977,7 +38014,8 @@ public fn geo_jet_dpoint(j, ray, d_origin, d_dir) {
 
 # spatial.cyr -- spatial data structures: KdTree, Quadtree, Octree, SpatialHash
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/spatial.cyr" after what it requires
-# Requires: src/error.cyr, src/geo.cyr, src/quat.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/geo.cyr, src/heap.cyr, src/quat.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 #
 # Ported from hisab rust-old/src/geo/spatial.rs
 #
@@ -44757,7 +44795,8 @@ public fn detect_islands(contacts, n_contacts, n_bodies) {
 
 # calc.cyr -- calculus, interpolation, easing, noise
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/calc.cyr" after what it requires
-# Requires: src/error.cyr, src/vec2.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec2.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 
 # ================================================================
 # CONSTANTS (f64 bit patterns)
@@ -46703,7 +46742,8 @@ public fn fbm_2d_checked(x, y, octaves, freq, amp, persistence, out) {
 
 # calc_ext.cyr -- multivariate calculus, adaptive integration, advanced splines, 3D Perlin noise
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/calc_ext.cyr" after what it requires
-# Requires: src/calc.cyr, src/error.cyr, src/vec2.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/calc.cyr, src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec2.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 
 # ================================================================
 # CONSTANTS
@@ -47911,7 +47951,7 @@ fn _calcx_as_add(cx, e, vk) {
 # [0, 1] at tol 1e-20, and exp(-x^2) on [-10, 10] there, each passed 3,000,000 evaluations
 # on 3.3.7 (a probe's cap: the walk had not ended). Such a walk now ends where its noise can
 # be read off the panel's own samples (the noise floor, _calcx_as_floor): exp(-x^2) after
-# 166,809 evaluations. Where it cannot, a backstop does: past _CALCX_AS_MAX_EVAL evaluations
+# 166,817 evaluations. Where it cannot, a backstop does: past _CALCX_AS_MAX_EVAL evaluations
 # no panel recurses, each returns its two panels and adds |refined - whole|, and the call
 # reports NO_CONVERGENCE (with a second pass for its estimate; see
 # calc_adaptive_simpson_checked). The polynomial is noisy where its terms cancel, which its
@@ -56850,7 +56890,7 @@ fn _lext_dot(a, b, n) {
 # exit propagated NaN because it returns `mx`. Measured, it does NOT: this max is
 # an explicit `f64_gt` loop, and `f64_gt(NaN, mx)` is 0, so a NaN never raises
 # `mx` and an all-NaN vector would return 0 here. `_hvec3_len_scaled` uses
-# `f64_max` and does propagate — the two are not interchangeable, and returning
+# `hisab_max` and does propagate — the two are not interchangeable, and returning
 # `mx` versus a literal zero is an EQUIVALENCE in this shape, mutation-confirmed.
 # ⚠ The `+Inf` exit is REQUIRED: without it `Inf/Inf` is NaN and an infinite
 # component would turn a well-defined +Inf norm into a NaN.
@@ -69832,7 +69872,7 @@ public fn cqr_decompose(A, out_Q, out_R) {
 
 # einsum.cyr -- Einstein summation notation for tensors
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/einsum.cyr" after what it requires
-# Requires: src/tensor.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/heap.cyr, src/tensor.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Parses notation strings like "ij,jk->ik" (matrix multiply),
 # "ii->" (trace), "ij->ji" (transpose), "i,j->ij" (outer product).
@@ -70279,7 +70319,8 @@ fn _einsum_product(label_vals, op_labels, op_ranks, n_ops, tensors) {
 
 # noise_simplex.cyr -- classic simplex noise (2D and 3D)
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/noise_simplex.cyr" after what it requires
-# Requires: src/calc.cyr, src/error.cyr, src/vec2.cyr, src/vec3.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/calc.cyr, src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec2.cyr, src/vec3.cyr
+#   (stdlib resolves via cyrius.cyml [deps])
 #
 # Simplex noise on Perlin's skewed simplex grid, after Gustavson's 2005 paper "Simplex
 # noise demystified": skew factors F2/G2 and F3/G3, the paper's corner offsets
@@ -71104,7 +71145,7 @@ fn _su2_z(s) { return load64(s + 24); }
 # [measured: scratch harness, not reproducible in-tree, 2026-10-01; cycc 6.6.12]
 #must_use
 public fn lie_norm3(x, y, z) {
-    var mx = f64_max(f64_abs(x), f64_max(f64_abs(y), f64_abs(z)));
+    var mx = hisab_max(f64_abs(x), hisab_max(f64_abs(y), f64_abs(z)));
     if (f64_gt(mx, 0) == 1) {
         if (f64_lt(mx, F64_POS_INF) == 1) {
             var xs = f64_div(x, mx); var ys = f64_div(y, mx); var zs = f64_div(z, mx);
@@ -71119,7 +71160,7 @@ public fn lie_norm3(x, y, z) {
 # Its max dropped a NaN in w, x and y; only z survived it.
 # [measured: scratch harness, not reproducible in-tree, 2026-10-01; cycc 6.6.12]
 fn _lie_norm4(w, x, y, z) {
-    var mx = f64_max(f64_max(f64_abs(w), f64_abs(x)), f64_max(f64_abs(y), f64_abs(z)));
+    var mx = hisab_max(hisab_max(f64_abs(w), f64_abs(x)), hisab_max(f64_abs(y), f64_abs(z)));
     if (f64_gt(mx, 0) == 1) {
         if (f64_lt(mx, F64_POS_INF) == 1) {
             var ws = f64_div(w, mx); var xs = f64_div(x, mx);
@@ -71189,7 +71230,7 @@ public fn su2_from_quat(q) {
     # component still gives what it gave: Inf * 2^-600 is Inf, and 1/norm is 0 again.
     # [measured: scratch harness and Decimal oracle, not reproducible in-tree, 2026-10-11; cycc 6.6.14]
     if (f64_eq(norm, F64_POS_INF) == 1) {
-        var mx = f64_max(f64_max(f64_abs(qw), f64_abs(qx)), f64_max(f64_abs(qy), f64_abs(qz)));
+        var mx = hisab_max(hisab_max(f64_abs(qw), f64_abs(qx)), hisab_max(f64_abs(qy), f64_abs(qz)));
         if (f64_lt(mx, F64_POS_INF) == 1) {
             qw = f64_div(qw, mx); qx = f64_div(qx, mx);
             qy = f64_div(qy, mx); qz = f64_div(qz, mx);
@@ -71485,7 +71526,7 @@ public fn su2_log(s) {
     # one past pi since 3.4.1: it logs -q, the same rigid motion, whenever w < 0
     # (lie_ext.cyr), and through 3.4.0 it refused these with NaN.
     if (f64_eq(sc, F64_POS_INF) == 1) {
-        var mx = f64_max(f64_abs(x), f64_max(f64_abs(y), f64_abs(z)));
+        var mx = hisab_max(f64_abs(x), hisab_max(f64_abs(y), f64_abs(z)));
         var xs = f64_div(x, mx); var ys = f64_div(y, mx); var zs = f64_div(z, mx);
         var ns = f64_sqrt(f64_add(f64_add(f64_mul(xs, xs), f64_mul(ys, ys)), f64_mul(zs, zs)));
         var k = f64_div(f64_mul(ganita_f64_atan2(ns, f64_div(w, mx)), F64_TWO), ns);

@@ -74,12 +74,9 @@ import collections, glob, os, re, shutil, subprocess, sys, tempfile
 
 mode, SELF, REPO_ROOT = sys.argv[1], sys.argv[2], sys.argv[3]
 # Library declarations a harness replaces on purpose: (harness, name) -> why.
+# Empty since 3.6.0: tests/abuse.tcyr's two lock-hook overrides went when its refusal sweep moved
+# onto the stdlib's alloc_push.
 ALLOW = {
-    ('tests/abuse.tcyr', '_alloc_lock_acquire'):
-        "the 3.4.1 INS5 refusal sweep interposes on lib/alloc.cyr's lock hook to refuse the k-th "
-        "allocation; every alloc() call reaches the last definition (cyrius guide, 6.6.20)",
-    ('tests/abuse.tcyr', '_alloc_lock_release'):
-        "its pair: restores the heap end and the grains after the refused allocation",
 }
 # Read on the 3.5.0 tree: 12,537 top-level names and 1,745 fns; the floors a little under.
 # [measured: scripts/check-test-names.sh on the 3.5.0 L8 tree, 2026-11-14]
@@ -462,12 +459,15 @@ if mode == 'selftest':
             if t.count(anchor) != 1: raise SystemExit('  selftest: anchor %r gone from %s; update this arm' % (anchor, f))
             open(p, 'w').write(t.replace(anchor, text + anchor, 1))
         return e
-    def drop_allow_site(d):
-        p = os.path.join(d, 'tests/abuse.tcyr')
-        t = open(p).read()
-        t2 = t.replace('fn _alloc_lock_release(): i64 {', 'fn _al_lock_release_gone(): i64 {', 1)
-        if t2 == t: raise SystemExit('  selftest: the ALLOW site to drop is gone; update this arm')
-        open(p, 'w').write(t2)
+    # Plants an ALLOW entry in the copy's own script: (harness, name) -> why.
+    def allow(f, nm, then=None):
+        def e(d):
+            p = os.path.join(d, 'scripts/check-test-names.sh')
+            t = open(p).read()
+            if t.count('\nALLOW = {\n') != 1: raise SystemExit('  selftest: the ALLOW table moved; update this arm')
+            open(p, 'w').write(t.replace('\nALLOW = {\n', "\nALLOW = {\n    (%r, %r): 'selftest',\n" % (f, nm), 1))
+            if then is not None: then(d)
+        return e
     TREE = [
         ('the tree as it stands', lambda d: None, 0),
         # The roadmap's plant: a second `var _c41_s0` appended to modules_c. After the first
@@ -487,7 +487,10 @@ if mode == 'selftest':
          append('tests/hisab.tcyr', '\nalloc_init(); var ALLOC_MAX = 0;\n'), 1),
         ('a src fn replaced', append('tests/foundation.tcyr', '\nfn hvec3_add(a, b) { return a; }\n'), 1),
         ('a fn and a var', append('tests/modules.tcyr', '\nvar _l8_fv = 1;\nfn _l8_fv() { return 2; }\n'), 1),
-        ('an ALLOW entry stale', drop_allow_site, 1),
+        ('an ALLOW entry stale', allow('tests/foundation.tcyr', 'hvec3_add'), 1),
+        ('a src fn replaced, with its ALLOW entry',
+         allow('tests/foundation.tcyr', 'hvec3_add',
+               append('tests/foundation.tcyr', '\nfn hvec3_add(a, b) { return a; }\n')), 0),
         ('a harness lost (the floor)', lambda d: os.remove(os.path.join(d, 'tests/hisab.fcyr')), 1),
     ]
     for name, edit, want in TREE:

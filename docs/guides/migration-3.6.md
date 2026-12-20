@@ -54,4 +54,9 @@ it takes this tag. None calls a renamed colour function. garjan (2 calls) and na
 ## New public names
 
 - `hisab_max(a, b)` and `hisab_min(a, b)`: b unless a is strictly greater (less), so a NaN b is kept.
+- `cx_mul_into(out, a, b)`, `cx_div_into(out, a, b)`, `cx_scale_into(out, a, s)`: the allocating forms' bits into 16 bytes of
+  yours, no heap. out may be an operand.
+- `num_rk4_steps(f, ctx, t0, y0, t_end, n)`: n steps of RK4 with a compensated sum; f is called as `f(ctx, t, y)`. Bind both
+  halves of its Result: `var t, y = num_rk4_steps(...)`. ⚠ If you are porting from hisab 1.4.0's `rk4`, its digits move, and the
+  new ones are the right ones: 1.4.0 added its correction again at every step.
 - `hisab_bits(b)`: the double whose bit pattern is b, for a small pattern meant as one.

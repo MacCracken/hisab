@@ -192,11 +192,11 @@ cyrius test tests/foundation.tcyr   # 1095 vec/quat/mat foundation assertions
 cyrius test tests/modules.tcyr      # 2996 per-module assertions (first part)
 cyrius test tests/modules_b.tcyr    # 1842 per-module assertions (second part)
 cyrius test tests/modules_c.tcyr    # 2209 per-module assertions (third part)
-cyrius test tests/modules_d.tcyr    # 2234 per-module assertions (the 3.5.0 repairs)
+cyrius test tests/modules_d.tcyr    # 2311 per-module assertions (the 3.5.0 repairs, 3.6.0)
 cyrius test tests/edge_cases.tcyr   # 2040 degenerate-input assertions
 cyrius test tests/abuse.tcyr        # 2759 hostile-input assertions (negative indices,
                                     #   zero/huge dimensions, non-conformable operands, canaries)
-cyrius bench tests/hisab.bcyr       # 505 benchmarks
+cyrius bench tests/hisab.bcyr       # 511 benchmarks
 cyrius fuzz                         # 5 fuzz targets with invariant checks
 ```
 
@@ -210,8 +210,8 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 |--------|-------|
 | Version | 3.5.0 |
 | Library | 36 modules (35 math, plus the allocation scope), ~80,500 lines of Cyrius |
-| Tests | 16525 assertions across 8 suites |
-| Benchmarks | 505 operations |
+| Tests | 16602 assertions across 8 suites |
+| Benchmarks | 511 operations |
 | Fuzz targets | 6 seeded generators with invariant checks (vec3, quat, ray, gcd, m4_inverse, einsum notation), plus the fixed self-test buffers |
 | CLI binary | ~307 KB static ELF (`build/hisab` — version smoke test only) |
 | Toolchain | Cyrius 6.7.24 |

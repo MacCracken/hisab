@@ -49,7 +49,7 @@ hisab (Cyrius)
 │   └── noise_simplex.cyr  — Simplex noise (2D/3D)
 │
 ├── Numerical
-│   ├── num.cyr            — Newton/bisection, FFT/IFFT, RK4, PCG32, primes, sieve, Kahan sum
+│   ├── num.cyr            — Newton/bisection, FFT/IFFT, RK4 (one step, n steps), PCG32, primes, sieve, Kahan sum
 │   ├── ode.cyr            — DOPRI45, backward Euler, BDF-2..5, SDE, symplectic, Verlet, Yoshida
 │   ├── optimize.cyr       — Gradient descent, CG (Polak-Ribiere+), BFGS, L-BFGS, LM
 │   ├── linalg_ext.cyr     — CSR sparse, GMRES, BiCGSTAB, PGS/LCP, SVD, eigen, Lyapunov, inertia
@@ -258,7 +258,7 @@ detect_islands()  (union-find — partitions the contact graph)
 ```
 dy/dt = f(t, y)
       │
-      ├── Explicit ─── num_rk4, ode_dopri45
+      ├── Explicit ─── num_rk4, num_rk4_steps, ode_dopri45
       ├── Implicit ─── ode_backward_euler, ode_bdf2..5
       ├── Symplectic ─ ode_symplectic_euler, ode_verlet, ode_yoshida4
       └── Stochastic ─ ode_euler_maruyama, ode_milstein

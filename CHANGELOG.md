@@ -16,7 +16,30 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   them for the whole program. Callers (garjan, naad) reach the stdlib's under the same names: 0 of 12,001,600 pairs
   differ, on x86_64, aarch64 and Windows. [measured: scratch p2a/eq.cyr, 2026-12-20]
 
+### Added
+- **complex** — `cx_mul_into(out, a, b)`, `cx_div_into(out, a, b)` and `cx_scale_into(out, a, s)` write into the caller's
+  16 bytes and take no heap on any path (hisab-mimamsa's H4; the scalar half of `D011`). They give the allocating forms'
+  bits, and out may be an operand, both, or overlap one. out = 0 returns 0; a 0 operand writes NaN + NaN i and returns 0, as
+  the other `_into` forms do.
+- **num** — `num_rk4_steps(f, ctx, t0, y0, t_end, n)` integrates y' = f(t, y) over n equal steps (hisab-mimamsa's H5). f is
+  called as `f(ctx, t, y)`, the last stage falls on t_end exactly, the steps run backward when t_end is below t0, and
+  nothing is allocated. Spans past DBL_MAX and down to 2^-1074 are integrated like any other. It answers `Ok(y)`, or
+  `HSB_ERR_INVALID_INPUT` for n below 1, f = 0 and a time or state that is not finite. The sum is compensated, and so is
+  the rounding of h / 6, which every step repeats:
+
+  | ulps from the same method in exact arithmetic, worst of the spans tried | 97 steps | 1,000 steps |
+  |---|---|---|
+  | y' = -y, `num_rk4_steps` | 0.56 | 0.47 |
+  | y' = -y, the compensated sum with a plain h / 6 | 2.10 | 1.98 |
+
+  ⚠ It is not hisab 1.4.0's `rk4`, which added its running correction into the state at every step: y' = -y over [0, 1] in
+  1,000 steps was 4,264 ulps off, where a plain sum is 17. `num_rk4`, one step, is unchanged.
+  [measured: scratch p4/forms.py, 80 and 24 random spans against a 50-digit map; oracle/rk.py, 2026-12-20]
+
 ### Changed
+- **`cx_mul`, `cx_div` and `cx_inv` share one implementation with the `_into` forms**, and no bit moves: 0 of 2,456,976 operand
+  sets each (26 edge values in every position, 10^6 of any bit pattern, 10^6 ordinary). [measured: scratch p4/bits.cyr, Part 3's
+  tree and this one, 2026-12-20]
 - **Transcendentals are correctly rounded** (ganita's `_cr` tier), so their bits are the double nearest the exact value and
   the same on x86_64, aarch64 and Windows. Every call of sine, cosine, exp, ln, log2, pow, atan, atan2 and acos in `src/`
   moved, 30 sine-and-cosine pairs onto one `sincos` call; the perspective builders and `se3_log` take `tan` instead of a

@@ -5,7 +5,7 @@
 # Provides:
 #   Root finding:   num_newton, num_bisection
 #   FFT:            num_fft, num_ifft
-#   ODE:            num_rk4
+#   ODE:            num_rk4, num_rk4_steps
 #   RNG:            pcg32_new, pcg32_next, pcg32_next_f64
 #   Number theory:  num_gcd, num_modpow, num_is_prime, num_sieve
 #   Summation:      num_kahan_sum, num_neumaier_sum
@@ -546,6 +546,119 @@ public fn num_rk4(f, t, y, dt) {
     var sum = f64_add(k1, f64_add(f64_mul(two, k2), f64_add(f64_mul(two, k3), k4)));
     var dt_over_6 = f64_div(dt, _NUM_F64_SIX);
     return f64_add(y, f64_mul(dt_over_6, sum));
+}
+
+# Internal: what p / m loses to rounding. q = fl(p / m) and pe is what p itself is short by:
+# ((p - q m) + pe) / m, with q m taken exactly on 26- and 27-bit halves cut by a mask, so nothing
+# is scaled up and nothing overflows.
+fn _num_quot_err(p, pe, q, m) {
+    var qh = q & 0xFFFF_FFFF_F800_0000;
+    var ql = f64_sub(q, qh);
+    var mh = m & 0xFFFF_FFFF_F800_0000;
+    var ml = f64_sub(m, mh);
+    var r = f64_sub(f64_sub(p, f64_mul(qh, mh)), f64_mul(qh, ml));
+    r = f64_sub(f64_sub(r, f64_mul(ql, mh)), f64_mul(ql, ml));
+    return f64_div(f64_add(r, pe), m);
+}
+
+# y(t_end) of the scalar ODE y' = f(t, y), y(t0) = y0, by n equal steps of the classical
+# fourth-order Runge-Kutta method (num_rk4's), with the rounding of the sum compensated (3.6.0).
+# f:     function pointer, called as fncall3(f, ctx, t, y): returns y' (f64). 4 n calls, in
+#        order of steps, stages 1 to 4 within one.
+# ctx:   a word passed to f unchanged (the equation's parameters; any value).
+# t0, y0: the initial time and state (f64).
+# t_end: the final time (f64), above or below t0: below, the steps run backward in time. At
+#        t_end = t0 every increment is 0 and the answer is y0.
+# n:     the number of steps, 1 or more.
+# Returns: Ok(y), y the f64 state at t_end. Err(HSB_ERR_INVALID_INPUT), with f never called, for n
+# below 1, f = 0, and a t0, t_end or y0 that is NaN or infinite (ode_dopri45_trajectory's rule).
+# An f that overflows or returns NaN gives the IEEE answer inside Ok, as num_rk4 does. Nothing
+# is allocated, no state is kept between calls, and f may call num_rk4_steps itself.
+#
+# WHAT IS COMPENSATED. y is held as s + c, s the running double and c the sum of what each
+# addition to s rounded off (Neumaier). f sees s + c, and c is added to the answer once. The step
+# h / 6 = (t_end - t0) / (6 n) is kept with its own rounding error too: that error is the same at
+# every step, so a plain h / 6 biases the sum whatever n is. Against the same method in exact
+# arithmetic the error does not grow with n: in ulps, the worst of 80 spans of 97 steps and of
+# 24 spans of 1,000 is 0.56 and 0.47 for y' = -y (2.10 and 1.98 with a plain h / 6), 1.05 and
+# 0.68 for a constant slope, 0.65 and 0.47 for y' = cos t. An f whose solution runs off to a
+# pole amplifies every rounding, this function's and f's own, by the problem's conditioning.
+# [measured: scratch p4/forms.py, 5 increment forms against a 50-digit map, 24 to 80 random spans a row, 2026-12-20]
+# What is left beside that is the method's error, of order h^4.
+#
+# THE TIMES. The stages of step i are at t0 + (2 i) hh, t0 + (2 i + 1) hh twice and t0 + (2 i + 2) hh,
+# hh = h / 2, each formed from t0 and never accumulated; the last is t_end itself, so f is never
+# asked for a time outside [t0, t_end]. Both ends of the range are covered: -DBL_MAX to DBL_MAX, a
+# span no double holds, and spans of a few times 2^-1074.
+#
+# ⛔ hisab 1.4.0's rk4 ADDED ITS RUNNING CORRECTION INTO THE STATE AT EVERY STEP and never cleared
+# it, so each rounding was added again at every later step: y' = -y over 1,000 steps is 4,264 ulps off,
+# where a plain sum is 17. This is not that function: a port that pins 1.4.0's digits will see them move.
+# [measured: scratch oracle/rk.py, exact RK4 map at 60 digits, 2026-12-20]
+#must_use
+public fn num_rk4_steps(f, ctx, t0, y0, t_end, n) {
+    if (n < 1 || f == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (f64_lt(f64_abs(t0), F64_POS_INF) == 0 || f64_lt(f64_abs(t_end), F64_POS_INF) == 0
+      || f64_lt(f64_abs(y0), F64_POS_INF) == 0) {
+        return Err(HSB_ERR_INVALID_INPUT);
+    }
+    # Times are held in units of 1 / u, a power of two, and each slope in units of u to match (ru =
+    # 1 / u): u = 1 for every ordinary span. A span past DBL_MAX takes u = 1/2, and one below 2^-900,
+    # whose h / 6 could be subnormal and keep few of its bits or none, takes u = 2^128.
+    var u = _NUM_F64_ONE;
+    var ru = _NUM_F64_ONE;
+    var span = f64_abs(f64_sub(t_end, t0));
+    if (f64_lt(span, F64_POS_INF) == 0) {
+        u = _NUM_F64_HALF;
+        ru = _NUM_F64_TWO;
+    }
+    if (f64_lt(span, 0x07B0000000000000) == 1) {    # 2^-900
+        u = 0x47F0000000000000;                     # 2^128
+        ru = 0x37F0000000000000;                    # 2^-128
+    }
+    # The span p + pe = u t_end - u t0 (pe its rounding), over 2 n for hh and 6 n for h / 6.
+    var ta = f64_mul(t0, u);
+    var tb = f64_mul(t_end, u);
+    var m2 = f64_mul(_NUM_F64_TWO, f64_from(n));
+    var p = f64_sub(tb, ta);
+    var pv = f64_sub(p, tb);
+    var pe = f64_sub(f64_sub(tb, f64_sub(p, pv)), f64_add(ta, pv));
+    var m6 = f64_mul(m2, 0x4008000000000000);   # 3
+    var hh = f64_div(p, m2);
+    var h6 = f64_div(p, m6);
+    var h6e = _num_quot_err(p, pe, h6, m6);
+
+    var s = y0;
+    var c = 0;
+    var t = t0;
+    for (var i = 0; i < n; i = i + 1) {
+        var y = f64_add(s, c);
+        var th = f64_mul(f64_add(ta, f64_mul(f64_from(2 * i + 1), hh)), ru);
+        var tf = t_end;
+        if (i + 1 < n) { tf = f64_mul(f64_add(ta, f64_mul(f64_from(2 * i + 2), hh)), ru); }
+        # each slope is taken in units of u as it arrives
+        var k1 = fncall3(f, ctx, t, y);
+        k1 = f64_mul(k1, ru);
+        var k2 = fncall3(f, ctx, th, f64_add(y, f64_mul(hh, k1)));
+        k2 = f64_mul(k2, ru);
+        var k3 = fncall3(f, ctx, th, f64_add(y, f64_mul(hh, k2)));
+        k3 = f64_mul(k3, ru);
+        var k4 = fncall3(f, ctx, tf, f64_add(y, f64_mul(_NUM_F64_TWO, f64_mul(hh, k3))));
+        k4 = f64_mul(k4, ru);
+        var sum = f64_add(f64_add(k1, k4), f64_mul(_NUM_F64_TWO, f64_add(k2, k3)));
+        var d = f64_mul(h6, sum);
+        var sn = f64_add(s, d);
+        if (f64_lt(f64_abs(sn), F64_POS_INF) == 1) {
+            var e = f64_add(f64_sub(s, sn), d);
+            if (f64_lt(f64_abs(s), f64_abs(d)) == 1) { e = f64_add(f64_sub(d, sn), s); }
+            c = f64_add(c, f64_add(e, f64_mul(h6e, sum)));
+        } else {
+            c = 0;      # the IEEE infinity or NaN, which Inf - Inf in a correction would hide
+        }
+        s = sn;
+        t = tf;
+    }
+    return Ok(f64_add(s, c));
 }
 
 # ================================================================

@@ -10,6 +10,12 @@ Used by fifteen repos that pull `dist/hisab.cyr` SHA-locked, all on hisab 3.4.1 
 
 For expression evaluation and unit conversion, see [abaco](https://github.com/MacCracken/abaco).
 
+## ⛔ 3.6.0 needs cyrius 6.7.22 and renames four colour functions
+
+`srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and `unpremultiply_alpha` take a `hisab_` prefix, because ranga
+exports the same four names with other meanings. `f64_fmod` and `f64_copysign` are the stdlib's now, with the same bits.
+Read **[docs/guides/migration-3.6.md](docs/guides/migration-3.6.md)**.
+
 ## ⛔ 3.5.0 retires 16 names and makes 23 constants enum members
 
 Answers that stood in for "no answer" change, and where a name's meaning changed it is **retired, not
@@ -63,30 +69,12 @@ There is **no deprecation window**, on this migration's own evidence: a dual API
 those call sites quietly passing against the old function forever, which is the failure this release
 removes. **2.24.0 is the supported 2.x line.**
 
-⚠ **Minimum toolchain: hisab ≥ 3.1.0 requires cyrius ≥ 6.6.3.** `public struct` + `#derive` is
-refused by cycc 6.6.2; measured again in 3.5.0 from dirs pinned to each version, the 3.5.0 bundle is
-refused under 6.6.2 and compiles with no warning and runs a cross-module program (the release's new and
-changed entry points among its 32 readings) under every pin from 6.6.3 to 6.7.18, 37 toolchains, with the
-manifest's stdlib leaves and with the sidecar's, its output byte-identical on all of them. Results that take
-a pin's own transcendentals can still differ: 3.4.2 measured three DST values on 6.6.3–6.6.5 (those pins'
-sin / cos), 3.4.1 SVD's singular values at most 2 ulp apart from 6.6.16, and 3.4.0 `cx_powf(·, ±Inf)` NaN
-on 6.6.3 / 6.6.6. Bump `cyrius` in your manifest before moving `[deps.hisab] tag` past 3.0.1.
-Some results follow your toolchain rather than hisab's:
-- A zero produced by negation is −0 from cyrius **6.6.8** (IEEE sign flip; +0 below). Since 3.5.0 the
-  vec, quat and mat4 negations flip the sign bit themselves, so they give −0 under every pin.
-- `dual_pow` is within 1 ulp from **6.6.10** (ganita 1.2.8's `pow`).
-- From **6.6.13** (ganita 1.2.11): `cx_arg` and the functions on it take the C99 side of the
-  branch cut for a −0 imaginary part, and `atan2` of a NaN is NaN; `sinh`/`cosh` are re-derived,
-  so `cx_sin`, `cx_cos` and the Lorentz builders change bits; and `f64_tan` is ganita's (hisab's
-  own was retired in 3.3.4). A consumer moving to 6.6.13 must re-vendor `lib/math.cyr`.
-- From **6.6.16** (ganita 1.2.13; 1.2.14 from 6.6.19): `ganita_mat_svd` is a new algorithm, so
-  `svd_compute_checked` / `svd_truncated` return its bits wherever it answers.
-- Below **6.6.9** the perspective builders' focal term can differ by an ulp (x87 `sin`/`cos`), and
-  `ivl_sin` returns [−1, 1] (since 3.3.5 it detects the x87 `fsin`, which does not enclose near
-  multiples of π).
+⚠ **Minimum toolchain: hisab ≥ 3.6.0 requires cyrius ≥ 6.7.22**, whose stdlib has `f64_fmod` and `f64_copysign` and
+folds ganita 1.5.1. hisab 3.1.0 to 3.5.0 need 6.6.3 or later, and ⚠ **on 6.7.21 or later those releases drop a NaN in a
+ray's box or an SDF** (fixed in 3.6.0). Bump `cyrius` in your manifest before moving the `[deps.hisab]` tag.
 
-⚠ **Since 3.3.7 `dist/hisab.deps` names only the 7 stdlib leaves the bundle needs** (math, alloc,
-vec, ganita, result, str, fmt; it listed hisab's 16 through 3.3.6). Declare any other leaf your own
+⚠ **Since 3.3.7 `dist/hisab.deps` names only the stdlib leaves the bundle needs** (9 since 3.4.2:
+alloc, math, vec, fnptr, ganita, result, str, fmt, string). Declare any other leaf your own
 code uses (`assert`, `io`, `args`, `syscalls`, `string`, …) in your manifest.
 
 Since 3.3.4 a NaN spatial-hash coordinate goes into cell 0 on every pin, and a query with a NaN
@@ -204,7 +192,7 @@ cyrius test tests/foundation.tcyr   # 1095 vec/quat/mat foundation assertions
 cyrius test tests/modules.tcyr      # 2996 per-module assertions (first part)
 cyrius test tests/modules_b.tcyr    # 1842 per-module assertions (second part)
 cyrius test tests/modules_c.tcyr    # 2209 per-module assertions (third part)
-cyrius test tests/modules_d.tcyr    # 2201 per-module assertions (the 3.5.0 repairs)
+cyrius test tests/modules_d.tcyr    # 2203 per-module assertions (the 3.5.0 repairs)
 cyrius test tests/edge_cases.tcyr   # 2044 degenerate-input assertions
 cyrius test tests/abuse.tcyr        # 2759 hostile-input assertions (negative indices,
                                     #   zero/huge dimensions, non-conformable operands, canaries)
@@ -222,7 +210,7 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 |--------|-------|
 | Version | 3.5.0 |
 | Library | 36 modules (35 math, plus the allocation scope), ~80,500 lines of Cyrius |
-| Tests | 16496 assertions across 8 suites |
+| Tests | 16498 assertions across 8 suites |
 | Benchmarks | 505 operations |
 | Fuzz targets | 6 seeded generators with invariant checks (vec3, quat, ray, gcd, m4_inverse, einsum notation), plus the fixed self-test buffers |
 | CLI binary | ~307 KB static ELF (`build/hisab` — version smoke test only) |

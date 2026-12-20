@@ -125,7 +125,7 @@ Hisab is a pure mathematics library written in Cyrius providing linear algebra, 
   names anything not marked `public` is refused at compile time, and no binary is emitted.
   `scripts/check-public-surface.sh` proves on every CI run that the surface is complete and exact.
   It probes with calls, never `&name`: a private fn is reachable through address-of on cycc 6.6.2
-  and 6.6.3, fixed upstream in 6.6.4, and six consumers still compile under 6.6.3. ⚠ Enum constants
+  and 6.6.3, fixed upstream in 6.6.4 and below the bundle's floor since 3.6.0. ⚠ Enum constants
   carry no visibility in Cyrius, so a non-public enum's members are `_`-named instead. 6.6.2 and
   6.6.3 also export the declaration right after a `public enum`, so the gate refuses a non-public
   one in that slot. Individual `src/*.cyr` files carry no `private` marker. Only the bundle enforces

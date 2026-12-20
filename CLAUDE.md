@@ -25,10 +25,11 @@ dependency; their hisab tags and cyrius pins are in the roadmap's Consumers sect
 releases running. `grep -l '^\[deps\.hisab\]' ~/Repos/*/cyrius.cyml` finds the direct set and
 `ls ~/Repos/*/lib/hisab.cyr` every repo carrying a copy (the `# Version:` header names it).
 
-- A consumer compiles the bundle under **its own** cycc. **hisab ≥ 3.1.0 needs cyrius ≥ 6.6.3**
-  (`public struct` + `#derive`). Build the regenerated bundle and a small cross-module program from
-  scratch dirs pinned to every consumer pin from 6.6.3 up, not only under hisab's pin — and confirm
-  6.6.2 still refuses it with the known `#derive` error rather than something new.
+- A consumer compiles the bundle under **its own** cycc. **hisab ≥ 3.6.0 needs cyrius ≥ 6.7.22**
+  (the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3 from 3.1.0 to 3.5.0). Build the
+  regenerated bundle and a small cross-module program from scratch dirs pinned to every installed pin
+  from 6.7.22 up, not only under hisab's pin: no warning on any. `check-miscompile.sh`'s `FLOOR_PIN`
+  is the same number.
 - Workarounds for compiler defects (`m3_mul_vec3`'s hoisted z tail) stay while a consumer that can
   compile the current bundle sits below the fix; their comments say why, not that they are required.
   A workaround for a defect fixed at or below the bundle's own floor protects no one: revert it, or
@@ -427,7 +428,7 @@ The release in parentheses holds the evidence in `CHANGELOG.md`.
   invisible to the gate until 3.3.4, when hisab's `f64_tan` silently replaced ganita 1.2.11's)
 - **CGA derivation gate**: `./scripts/derive-cga-null-table.sh`
 - **Miscompile gate** (3.5.0): `./scripts/check-miscompile.sh` (+ `--selftest --require-controls`)
-  builds the bundle as a consumer does under the floor pin 6.6.3 and the manifest pin and fails on a
+  builds the bundle as a consumer does under the floor pin 6.7.22 and the manifest pin and fails on a
   frame slot read and never written (3.4.0 shipped one, the octree_insert crash). CI installs the
   pins `--list-pins` prints beside the manifest pin, unactivated, through the same verified installer
 - **Test-names gate** (3.5.0): `./scripts/check-test-names.sh` (+ `--selftest`, which compiles the

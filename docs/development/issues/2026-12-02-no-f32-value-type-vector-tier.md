@@ -82,3 +82,41 @@ A value-type tier beside hisab's hardened one:
 The names and module layout are hisab's call. sharira would then drop `src/vecmath.cyr` and depend on hisab, with
 P4's bit-for-bit rows and every class C row through the vector layer as its conversion check. impetus's and pravash's
 f64 layers could convert the same way.
+
+## Also needed by raasta (added 2026-12-20)
+
+**From:** the plan of raasta's Rust → Cyrius port (upstream ledger L1; `raasta/docs/development/raasta-port-plan.md` §10), checked
+on cyrius 6.7.24 against the bundle in the uncommitted 3.6.0 tree: no f32 vector in it.
+**It gates raasta's first module (M1).** The maintainer, 2026-12-20, wants what raasta needs from hisab repaired before the port
+begins.
+
+raasta 1.1.0 takes `Vec2` and `Vec3` from hisab 1.4 and uses nothing else of it. Its library code names `Vec2` 321 times and `Vec3`
+60 times, so **`Vec2` comes first here**, where sharira needs it only in its hull. The operations, with their call counts in the Rust
+text:
+
+| | |
+|---|---|
+| both | arithmetic, `distance` 39, `length` 34, `dot` 22, `length_squared` 9, `distance_squared` 7, `normalize_or_zero` 5, `try_normalize` 2, `is_finite`, `truncate` |
+| `Vec2` | `perp_dot` 19, `perp` 3 |
+| `Vec3` | `cross` 4 |
+
+Asks 1 and 2 above (packed records by pointer, results through caller-owned out-pointers, no allocation, f32 and f64) suit raasta
+as they are. No quaternion or matrix is needed.
+
+**Ask 3 does not.** raasta holds accuracy as its reference, so it wants each f32 operation evaluated in f64 and rounded once, as
+soorat's `src/math.cyr` does, not in glam's f32 order. Over 40,000 random pairs in ±100, against exact rationals (a numpy model;
+no Rust ran):
+
+| Operation | Not correctly rounded, glam's order in f32 | f64, rounded once |
+|---|---:|---:|
+| `dot` | 35.5 % | 0 |
+| `perp_dot` | 35.2 % | 0 |
+| `length` | 16.8 % | 0 |
+| `distance` | 27.0 % | 0 |
+
+So two consumers want glam's order (sharira) and two want the accurate value (soorat, raasta). Which one the plain names carry, and
+whether the other gets names of its own, is hisab's call. If there is to be only one, raasta asks for the accurate one. For an
+orientation's sign neither is enough: that is `2026-12-20-exact-orientation-sign-is-private.md`.
+
+**Since this was filed,** cyrius 6.7.23 made `f32` a return type, a constant's type and a literal's, so `dot`, `length` and the rest
+can be declared `: f32`. hisab 3.6.0's floor is 6.7.22, one release short of that.

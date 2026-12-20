@@ -1,6 +1,7 @@
 # hisab's colour functions share four names with ranga's: one bundle with both fails to compile, or silently returns wrong colours
 
-**Status:** 🔴 **OPEN** — API name collision, consumer-blocking.
+**Status:** ✅ **CLOSED in 3.6.0** (2026-12-20): the four names take a `hisab_` prefix. The paired run is at the end.
+Filed as an API name collision, consumer-blocking.
 **Filed:** 2026-11-15, from soorat's Cyrius-port probe P11:
 - the probe: `soorat/scripts/probes/bundle/p11_full/`, reproduced by `bundle/run.sh p11`;
 - the logs: `bundle/out/p11_*.log`;
@@ -74,3 +75,20 @@ From `soorat/scripts/probes/bundle/`, `sh run.sh p11` compiles the full bundle. 
 
 A one-file check: a test that includes `dist/hisab.cyr` and ranga's `dist/ranga.cyr` together and calls
 both libraries' colour functions.
+
+## Closed (hisab 3.6.0, 2026-12-20): the paired run
+
+One program including ranga 2.4.0's `dist/ranga.cyr` and then hisab's bundle, the order that swapped the functions, under
+cyrius 6.7.24:
+
+| hisab's bundle | build | ranga's `srgba_to_lin_rgba(128).r` | ranga's round trip of 128 | hisab's own four |
+|---|---|---|---|---|
+| 3.5.0 | **refused** (`premultiply_alpha` disagrees about arity), both sRGB names duplicated | | | |
+| 3.6.0 | no duplicate, no warning | `0x3e5d0a8b` | 128 | right, beside ranga's |
+
+[measured: scratch p2a/rg/rg.tcyr, 8 assertions, 2026-12-20]
+
+- A scan of hisab's 791 public names against the whole 6.7.24 stdlib and every sibling's `dist/` found these four, the two
+  the stdlib took up (`f64_fmod`, `f64_copysign`, removed in the same release) and two in sankhya's bundle
+  (`EPSILON_F64`, `f64_approx_eq`), which no repository combines with hisab today; the roadmap carries those.
+- soorat's own probe (`run.sh p11`) was not run: it writes in soorat's repository.

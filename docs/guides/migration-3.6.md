@@ -1,0 +1,43 @@
+# Migrating to hisab 3.6.0
+
+> 3.6.0 moves hisab to the current toolchain. A consumer can see three things so far:
+>
+> - **The minimum toolchain is cyrius 6.7.22** (6.6.3 through 3.5.0).
+> - **Four colour functions are renamed** with a `hisab_` prefix, so hisab and ranga build in one program.
+> - **`f64_fmod` and `f64_copysign` are the stdlib's**, under the same names and with the same bits.
+
+## What to do
+
+1. Set `cyrius = "6.7.22"` or later in your manifest, re-vendor `lib/` with `cyrius deps`, then move the hisab tag.
+   Below 6.7.21 the bundle still compiles, with a warning for each stdlib function that is missing, and a program that
+   reaches one is refused (`refusing to emit binary with 1 reachable undefined function(s)`).
+2. Rename the colour calls, if you have any:
+
+   | 3.5 | 3.6 |
+   |---|---|
+   | `srgb_to_linear(c)` | `hisab_srgb_to_linear(c)` |
+   | `linear_to_srgb(c)` | `hisab_linear_to_srgb(c)` |
+   | `premultiply_alpha(r, g, b, a)` | `hisab_premultiply_alpha(r, g, b, a)` |
+   | `unpremultiply_alpha(r, g, b, a)` | `hisab_unpremultiply_alpha(r, g, b, a)` |
+
+   The old names are gone, not deprecated: an alias would keep the collision. `srgb_to_linear_vec3` and
+   `linear_to_srgb_vec3` keep theirs. ⚠ If your program also holds ranga, a call you forget to rename still builds and
+   reaches **ranga's** function: `srgb_to_linear` takes a byte there and returns f32 bits. Search for the four names.
+3. Keep your `f64_fmod` and `f64_copysign` calls. They reach the stdlib's, which gives hisab's bits on every one of
+   12,001,600 pairs tested, on x86_64, aarch64 and Windows.
+
+## Does this affect me?
+
+Of the 15 repositories that declared `[deps.hisab]` on 2026-12-20, all pin cyrius 6.7.18, so each moves its pin when
+it takes this tag. None calls a renamed colour function. garjan (2 calls) and naad (1) call `f64_fmod`.
+
+## Answers that change
+
+- **A NaN is kept again on cyrius 6.7.21 and later.** The stdlib's `f64_min` / `f64_max` began ignoring a NaN operand in
+  6.7.21, so under such a pin hisab 3.5.0 reported a hit on a box with a NaN corner and `sdf_union(1, NaN)` was 1. Both
+  are NaN, as they were on 6.7.18. If you pinned a value on 6.7.21 or later with a NaN input, it moves back.
+
+## New public names
+
+- `hisab_max(a, b)` and `hisab_min(a, b)`: b unless a is strictly greater (less), so a NaN b is kept.
+- `hisab_bits(b)`: the double whose bit pattern is b, for a small pattern meant as one.

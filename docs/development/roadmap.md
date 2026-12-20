@@ -31,8 +31,8 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16496** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2201, edge_cases 2044, abuse 2759.
+- Suite **16498** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2203, edge_cases 2044, abuse 2759.
 - Constant gate **572/572** (41 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 613, verified 572, enum members 156,
   globals 309).
@@ -58,8 +58,8 @@ Four releases broke the API, and each has a consumer guide:
 - **3.5.0** retired 16 more, gave `world_to_screen_checked` a depth-range parameter and made 23
   public constants enum members ([`../guides/migration-3.5.md`](../guides/migration-3.5.md)).
 
-⚠ **hisab ≥ 3.1.0 requires cyrius ≥ 6.6.3** (`public struct` + `#derive`). Measured again on the
-3.5.0 bundle from pinned dirs (2026-11-14):
+⚠ **hisab ≥ 3.6.0 requires cyrius ≥ 6.7.22** (the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1); 3.1.0 to 3.5.0
+require 6.6.3 (`public struct` + `#derive`). Measured on the 3.5.0 bundle from pinned dirs (2026-11-14):
 - 6.6.2 refuses it with the known `#derive` error.
 - Under every installed pin from 6.6.3 to 6.7.18, 37 toolchains, a cross-module program of 32 readings
   over the release's new and changed entry points builds with no warning, with the manifest's 17 leaves
@@ -127,11 +127,8 @@ before believing a row in either direction, including a row that says something 
 The maintainer's scope, 2026-12-20: hisab-mimamsa's port gate (H1 to H5 of §5 of its port plan), and every open file in
 `issues/`. It takes the number because it breaks the API. Rows leave here as they land.
 
-- **H2, a consumer build with no warnings on 6.7.24** (API): `f64_fmod` and `f64_copysign` go, since the stdlib has both
-  from 6.7.21 (callers: garjan 2 sites, naad 1); 30 integer literals in f64 slots are respelled.
-- **`issues/2026-11-15-color-names-collide-with-ranga.md`** (API): the four colliding names take a `hisab_` prefix.
-- **H3, the `_cr` tier** at all 182 transcendental call sites but `sinh` / `cosh`, which have no `_cr` form. It raises the
-  bundle's floor from cyrius 6.6.3 to 6.7.22. [measured: scratch recount of src/ call sites, comments and strings stripped, 2026-12-20]
+- **H3, the `_cr` tier** at all 182 transcendental call sites but `sinh` / `cosh`, which have no `_cr` form. The bundle's
+  floor, 6.7.22 since the release's second part, already has every function it needs. [measured: scratch recount of src/ call sites, comments and strings stripped, 2026-12-20]
 - **H4, `cx_mul_into`, `cx_div_into`, `cx_scale_into`** (`D011`'s scalar half). **H5, `num_rk4_steps`**: n compensated steps
   with a context word. Rust 1.4.0's accumulation adds its running correction at every step and must not be copied.
 - **`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`**, **`-no-polynomial-least-squares.md`** and
@@ -140,6 +137,16 @@ The maintainer's scope, 2026-12-20: hisab-mimamsa's port gate (H1 to H5 of §5 o
 ### **[unnumbered, after 3.6.0]** — SVD relative accuracy
 
 This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to set.
+
+**Found while working 3.6.0, not in its scope:**
+
+- **Workarounds below the new floor** *(no API)*: `m3_mul_vec3`'s hoisted z tail (6.6.5), `_ivl_sin_trusted` (6.6.9),
+  `_lext_mat_all_finite` (ganita 1.2.12), `autodiff.cyr`'s closure recipe notes (6.6.16) and the bare-fncall gate (6.6.5)
+  guard pins that can no longer compile the bundle. CLAUDE.md's rule is to revert each, or state another reason to keep it.
+- **Two names shared with sankhya** (API): its bundle also defines `EPSILON_F64` and `f64_approx_eq`. No repository holds
+  both bundles today. [measured: scan of 791 public names against the 6.7.24 stdlib and every sibling dist/, 2026-12-20]
+
+**The section's own rows:**
 
 - **`eigen_qr`'s 1e-12 deflation** (`_lp_negligible`) is what puts 251 eps·|λ|max into its answer
   on the 4×4 near the overflow line (3.3.6's row; the same matrix at 2^-100 to 2^-300 gives the same
@@ -768,9 +775,7 @@ Nothing in this section is scheduled until the maintainer decides it.
    No consumer pins 2.24.x; the 2.x consumers are on 2.22.1 and 2.11.2. Backport, or mark it
    best-effort with an end version. A backport must not take 3.3.4's revert of
    `_cga_build_null_tbl`'s guard form: 2.24.0 pins cyrius 6.6.2. `D148`
-2. **Minimum cyrius 6.6.4?** On 6.6.3, `&_private_fn` still reaches private bundle functions
-   (`&_num_mulmod` probed), and six direct and three transitive consumers pin 6.6.3. 3.3.0 kept
-   the floor at 6.6.3 and documented the hole. `D144`
+2. **Minimum cyrius 6.6.4?** Answered by 3.6.0: the floor is 6.7.22, above the fix for `&_private_fn` (6.6.4). `D144`
 3. **aarch64.** `f64v_dot` is fused (`fmla`) on aarch64 and mul+add on x86. So `hvec4_dot` and
    `hquat_dot`, and through them `hquat_slerp`, give different bits on the two targets; the 3.4.0
    audit's reading of the 6.7.9 emitters adds `hquat_length` and the quaternion normalize and

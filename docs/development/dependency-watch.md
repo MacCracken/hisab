@@ -79,7 +79,14 @@ closed on the 6.6.14 bump.
     differ there differ on 3.5.0 under 6.7.18 too. The counts are in `docs/guides/testing.md`.
   - **Caps** unchanged in value; their lines moved (table above).
   - **Closed upstream**: both open ganita filings (repros 2 → 0 and 6 → 0).
-  - **Not yet measured**: the same-source benchmark pair and the size of the CLI, which wait for a quiet machine.
+  - **Performance: hisab is a third faster.** The same 3.5.0 source under 6.7.18 and 6.7.24, four interleaved rounds on one
+    core at load 0.9–2.5: geometric mean **0.666** over 505 rows (median spread 1.8%), 502 rows more than 5% faster with
+    every round separated and one slower, `num_newton_lin` 22.9 → 24.4 ns. 6.7.23 keeps float temporaries in registers.
+    The 3.6.0 source through its second part is neutral beside it (0.999), with `f64_fmod` 14.0 → 10.9 ns and, over an
+    exponent gap of 2,097, 3,156 → 558 (the stdlib's takes ten binades a step).
+    [measured: scratch ab/{A,N,B}.1-4 runs of tests/hisab.bcyr, cmp.py, 2026-12-20]
+  - **Size.** The benchmark binary goes 2,761,056 → 2,256,744 B on the same source.
+    [measured: cyrius build -v tests/hisab.bcyr, 3.5.0 under 6.7.18 and 6.7.24, 2026-12-20]
 - **6.7.18** (v3.4.1 to v3.5.0; crossed 6.7.10–6.7.17): **the newest cyrius; it folds the newest
   ganita (1.2.15, unchanged) and sakshi (2.5.10).**
   - **Stdlib.** `cyrius lib sync` copies 29 files (its first run refused to write while the lock

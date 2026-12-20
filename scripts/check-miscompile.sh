@@ -16,8 +16,8 @@
 # under hisab's.
 #
 # WHAT IT DOES
-# For each pin (default: 6.6.3, the lowest pin that compiles a 3.x bundle and the lowest
-# live consumer pin, plus the manifest's own): a scratch project pinned to it, the
+# For each pin (default: the floor, the lowest pin that compiles the bundle, plus the
+# manifest's own): a scratch project pinned to it, the
 # declared stdlib leaves vendored from that toolchain with `cyrius lib sync` (what a
 # consumer's build does), and a program that includes the bundle. The build's `compiler:`
 # line must name versions/<pin>/bin/cycc or a byte-identical binary (the installed default
@@ -65,7 +65,7 @@
 # ⭐ 3.5.0 -- WIRED INTO CI. 3.4.0 shipped a miscompiled octree_insert under cycc 6.6.3 and 6.6.4
 # (exit 139 for a 6.6.3-pinned program inserting 40 points) while this script, in the tree since
 # 3.3.6, would have reported its 2 unwritten slots: CI ran only the manifest's toolchain and
-# nobody ran this one. The build job now installs the consumer floor pin (6.6.3) and the
+# nobody ran this one. The build job now installs the consumer floor pin and the
 # selftest's 6.6.4 and 6.6.5 without activating them, and runs the bundle check and
 # `--selftest --require-controls`. The wider consumer-pin matrix is a maintainer decision
 # (roadmap, Decisions owed #4). Run it by hand too at a release and at every pin bump.
@@ -97,8 +97,9 @@ while [ $# -gt 0 ]; do
         *) echo "check-miscompile: unknown argument $1" >&2; exit 2 ;;
     esac
 done
-# The consumer floor: the lowest pin that compiles a 3.x bundle and the lowest live consumer pin.
-FLOOR_PIN=6.6.3
+# The consumer floor: the lowest pin that compiles the bundle. 6.7.22 since 3.6.0 (the stdlib's
+# f64_fmod / f64_copysign and ganita 1.5.1); 6.6.3 through 3.5.0.
+FLOOR_PIN=6.7.22
 # The selftest's real-toolchain control: the last picker release with the defect, the first without.
 CONTROL_PINS=(6.6.4 6.6.5)
 [ ${#PINS[@]} -gt 0 ] || PINS=("$FLOOR_PIN" "$MANIFEST_PIN")

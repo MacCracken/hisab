@@ -5,7 +5,7 @@
 >
 > hisab v3.5.0 — 35 math modules and the allocation scope (`heap.cyr`) in `src/`, plus the bundle's
 > `visibility.cyr` marker, 80,513 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
-> 6.7.24; a consumer needs cycc ≥ 6.6.3 (`public struct` + `#derive`, since 3.1.0).
+> 6.7.24; a consumer needs cyrius ≥ 6.7.22 (the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3 through 3.5.0).
 
 ## Module Map
 
@@ -18,7 +18,7 @@ hisab (Cyrius)
 │   ├── error.cyr          — Error codes (HSB_ERR_*), epsilon constants
 │   ├── heap.cyr           — the allocation scope (3.4.2): hisab_alloc_scope routes every allocation
 │   │                        hisab makes to a caller's Allocator; hisab_alloc / hisab_vec_new
-│   ├── f64_util.cyr       — hisab_max/hisab_min, fmod/copysign/approx_eq (f64_tan retired in 3.3.4: ganita has it; f64_le/f64_ge are builtins from cyrius 6.6.13)
+│   ├── f64_util.cyr       — hisab_bits, hisab_max/hisab_min, approx_eq (fmod/copysign are the stdlib's since 3.6.0; f64_tan retired in 3.3.4: ganita has it; f64_le/f64_ge are builtins from cyrius 6.6.13)
 │   ├── vec2.cyr           — HVec2: 2D f64 vector (heap-allocated)
 │   ├── vec3.cyr           — HVec3: 3D f64 vector with cross, reflect, min/max (SIMD f64v)
 │   ├── vec4.cyr           — HVec4: 4D f64 vector, Vec3 conversion (SIMD f64v)
@@ -108,7 +108,8 @@ ear clipping live in `collision_mesh`, and `linalg_ext`, and `linalg_precision` 
 re-derived 2026-11-14 on 3.4.2, which found every module but `error` and `f64_util` needing the new
 `heap`, whose `hisab_alloc` and `hisab_vec_new` every allocation now goes through, and nothing else moved;
 re-checked 2026-12-20 on 3.6.0, which found `vec3`, `interval` and every module above `vec3` needing `f64_util` for
-`hisab_max` / `hisab_min`, and `tensor` and `einsum` needing `error` since 3.5.0's `_checked` accessors).
+`hisab_max` / `hisab_min`, `tensor` and `einsum` needing `error` since 3.5.0's `_checked` accessors, `diffgeo` needing `f64_util` for
+`hisab_bits`, and `complex` needing it no longer, since `f64_copysign` is the stdlib's).
 [measured: scratch derive.py, cyrius check --with-deps per row and per row minus each member, 2026-11-14]
 Undefined *functions* count even when nothing calls them. A function is only a warning until
 something reaches it, and a set that leaves one out is a trap for whoever calls it next.
@@ -155,8 +156,8 @@ took any of the others through hisab's sidecar must declare it.
 | `tensor` | `error` `heap` |
 | `symbolic` | `error` `heap` |
 | `autodiff` | `error` `heap` |
-| `complex` | `error` `f64_util` (`f64_copysign`) `heap` |
-| `diffgeo` | `error` `heap` |
+| `complex` | `error` `heap` |
+| `diffgeo` | `error` `f64_util` `heap` |
 | `einsum` | `error` `heap` `tensor` |
 | `num` | `error` `heap` |
 | `ode` | `error` `heap` |

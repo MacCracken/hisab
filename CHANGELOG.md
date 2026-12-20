@@ -2,7 +2,25 @@
 
 ## [Unreleased]
 
+The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6.md)**.
+
+### Breaking
+- **The minimum toolchain is cyrius 6.7.22** (6.6.3 through 3.5.0). Every direct consumer pins 6.7.18 and moves its pin
+  when it takes this tag.
+- **Four colour functions are renamed**: `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and `unpremultiply_alpha`
+  take a `hisab_` prefix. ranga exports the same four names with other meanings, so a program holding both did not
+  compile, or silently swapped the two sRGB functions (soorat's filing). With both bundles in one program, ranga's
+  `srgba_to_lin_rgba(128).r` is now its own `0x3e5d0a8b` and hisab's functions answer beside it; 3.5.0's bundle in the same
+  program fails to build. No repository calls the old names. [measured: scratch p2a/rg/rg.tcyr, hisab with ranga 2.4.0, 2026-12-20]
+- **`f64_fmod` and `f64_copysign` are no longer hisab's.** The stdlib has both from 6.7.21, and hisab's copies replaced
+  them for the whole program. Callers (garjan, naad) reach the stdlib's under the same names: 0 of 12,001,600 pairs
+  differ, on x86_64, aarch64 and Windows. [measured: scratch p2a/eq.cyr, 2026-12-20]
+
 ### Changed
+- **A consumer build has no warnings**: 32 on 6.7.24 with 3.5.0, 0 now on 6.7.22, 6.7.23 and 6.7.24. Two were the duplicates
+  above. Thirty were integer constants in f64 slots, each read and each a deliberate bit pattern (a bound such as
+  2^-1062); they are written `hisab_bits(…)`, a new public one-line inline whose machine code is the bare constant's.
+  [measured: scratch consumer builds from dirs pinned to 6.7.18 and 6.7.21 to 6.7.24, 2026-12-20]
 - **Toolchain: cyrius 6.7.18 → 6.7.24** (ganita 1.2.15 → 1.5.1, sakshi 2.5.10 → 2.7.1). `lib/` holds 36 files,
   each byte-identical to the 6.7.24 tag's; `alloc_scope.cyr`, `cpuid.cyr` and `mmap.cyr` are new, included by
   `alloc.cyr` and `math.cyr`. [measured: cmp of every lib/*.cyr against the 6.7.24 tag, cyrius deps --verify, 2026-12-20]
@@ -22,6 +40,11 @@
   function's own, and reported a slot the enclosing function writes as unwritten; it now gives each function its own
   instructions, and its selftest plants an unwritten slot in both. `check-public-surface.sh` passed the compiler's
   output as one argument, which 6.7.24's refusals push past Linux's 128 KB limit; it reads a file now.
+
+### Performance
+- **The toolchain makes hisab a third faster**: 3.5.0's source under 6.7.18 and 6.7.24, geometric mean 0.666 over 505 rows,
+  one row slower (`num_newton_lin` 22.9 → 24.4 ns). This tree against 3.5.0's source, both under 6.7.24: 0.999.
+  [measured: scratch ab runs of tests/hisab.bcyr, four interleaved rounds on one core, 2026-12-20]
 
 ### Closed upstream
 - ganita's absolute Jacobi stop and its QR overflow near DBL_MAX, both filed from hisab's 3.4.0 audit: the repros exit

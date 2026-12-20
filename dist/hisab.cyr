@@ -370,101 +370,19 @@ public fn hisab_vec_new() { return vec_new_a(fncall0(_hsb_afp)); }
 # the same way, and an unreachable one draws `warning: undefined function 'f64_tan'`.
 # [measured: scratch probes pinned to cycc 6.6.2..6.6.14, 2026-10-03]
 
-# fmod(x, y) -- the C99 7.12.10.1 fmod: the remainder of TRUNCATED division, x - n*y for
-# the integer n = trunc(x/y), computed EXACTLY (it is always representable). IEEE-754's
-# `remainder` is a different operation: it rounds the quotient to nearest. The sign is
-# the sign of x, a zero result included: fmod(-6, 3) is -0.
-#   fmod(x, ±Inf) = x for finite x;  fmod(±Inf, y) = fmod(x, ±0) = 0xFFF8000000000000,
-#   the default NaN x86-64 glibc and the 3.3.3 body return.
-#   NaN in, NaN out: x's NaN if x is one, else y's, with the quiet bit (bit 51) set and
-#   the sign and payload kept -- the operand and the bits x86-64 glibc returns.
-# Every result is glibc's bit for bit, NaNs included: no difference in 279,211 pairs
-# spanning every exponent, the subnormals, exact multiples, ±0, ±Inf and NaN payloads,
-# under cycc 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12 and 6.6.14 (y = ±0 excepted, until 3.4.0
-# below). The 3.3.4 rows of the f64_fmod group in tests/modules.tcyr pin those values.
-# [measured: scratch oracle sweep vs glibc 2.44 fmod, x86-64, 2026-10-03; not reproducible in-tree]
-#
-# ⛔ 3.4.0 — y = ±0 RETURNED +0 FOR EVERY x, NaN and ±Inf included (roadmap [3.4.0] D069).
-# x - n*0 has no integer n that leaves a remainder smaller than |y| = 0, so there is no
-# answer; C11 F.10.7.1 (C99 F.9.7.1) and IEEE 754 make it an invalid operation, NaN. +0 was a legal
-# result, fmod(6, 3), so a caller could not tell the miss from an exact multiple. y = ±0
-# now joins the invalid class beside x = ±Inf: x's NaN quieted when x is one, else the
-# default NaN 0xFFF8000000000000, glibc's bits. Against an exact rational oracle and
-# glibc 2.44 fmod over 18,400 pairs (15,168 finite with y != 0, 3,040 with y = ±0, the
-# rest special values), every result matches both; 3.3.7 differed on exactly the 3,040
-# y = ±0 pairs and on no other. The `hy == 0` test stays ahead of the normalisation: on
-# my = 0 the y-normalisation loop would never end.
-# [measured: scratch differential, python3 Fraction oracle and glibc 2.44, 18,400 pairs, 2026-10-31]
-# [measured: tests/hisab.tcyr, group "3.4.0: f64_fmod(x, ±0) is NaN, the rest stays exact"]
-#
-# Integer bit operations only, in fdlibm's e_fmod shape: unpack both magnitudes,
-# shift-subtract once per binade of exponent gap, renormalise. No f64 arithmetic, so the
-# bits do not depend on the consumer's cycc pin, stdlib or target. A ±Inf divisor needs
-# no branch of its own: every finite |x| is below it, so it returns x.
-#
-# History: it was x - floor(x/y)*y through 2.6.15, which takes the sign of the DIVISOR
-# (fmod(-7, 3) gave +2), and x - trunc(x/y)*y from 2.7.0. That form rounds x/y, so it
-# was not fmod either: fmod(1, 0.1) gave +0 where C gives 0x3FB9999999999996, a zero
-# result was always +0, fmod(3, +Inf) gave NaN and fmod(DBL_MAX, 3 * 2^-1074) -Inf; it
-# differed from glibc in 158,102 of the 279,211 pairs above.
-# [measured: CHANGELOG.md 2.7.0; the 3.3.3 body beside this one in that scratch sweep, 2026-10-03]
-#
-# 2.15.0 replaced the trunc form's |y| < 1e-12 zero guard, which fabricated 0 for small
-# divisors, with the exact-zero test kept below (`hy == 0`: it reads the magnitude, so
-# -0.0 and +0.0 alike).
-# [measured: docs/audit/2026-09-09-epsilon-open.json]
-public fn f64_fmod(x, y) {
-    var hy = y & 0x7FFF_FFFF_FFFF_FFFF;
-    var sx = x & 0x8000_0000_0000_0000;
-    var hx = x & 0x7FFF_FFFF_FFFF_FFFF;
-    # y = ±0 first, on a branch of its own: folded into the test below as a third term it
-    # cost 1 ns of the 22 on tests/hisab.bcyr's f64_fmod row, and this shape costs none.
-    # [measured: tests/hisab.bcyr f64_fmod, both shapes against the base tree, 3 interleaved runs, 2026-10-31]
-    if (hy == 0) {
-        if (hx > 0x7FF0_0000_0000_0000) { return x | 0x0008_0000_0000_0000; }
-        return 0xFFF8_0000_0000_0000;
-    }
-    if (hx >= 0x7FF0_0000_0000_0000 || hy > 0x7FF0_0000_0000_0000) {
-        if (hx > 0x7FF0_0000_0000_0000) { return x | 0x0008_0000_0000_0000; }
-        if (hy > 0x7FF0_0000_0000_0000) { return y | 0x0008_0000_0000_0000; }
-        return 0xFFF8_0000_0000_0000;
-    }
-    if (hx < hy) { return x; }
-    # Each magnitude is m * 2^(e - 1075): the implicit bit joins a normal mantissa, and a
-    # subnormal takes e = 1 without it. A subnormal x needs nothing more, since |x| >= |y|
-    # makes y subnormal too. y is normalised, so the loop's mx < 2*my holds from the start.
-    var ex = hx >> 52;
-    var mx = hx & 0x000F_FFFF_FFFF_FFFF;
-    if (ex == 0) { ex = 1; } else { mx = mx | 0x0010_0000_0000_0000; }
-    var ey = hy >> 52;
-    var my = hy & 0x000F_FFFF_FFFF_FFFF;
-    if (ey == 0) {
-        ey = 1;
-        while (my < 0x0010_0000_0000_0000) { my = my << 1; ey = ey - 1; }
-    } else { my = my | 0x0010_0000_0000_0000; }
-    # One step per binade of exponent gap: subtract my when it fits, then double. The gap
-    # is at most 2097 (DBL_MAX's biased exponent 2046 less 2^-1074's normalised -51).
-    # Branchless, as `_num_mulmod` is: t's sign bit is the data-dependent choice.
-    var n = ex - ey;
-    var t = 0;
-    while (n > 0) {
-        t = mx - my;
-        mx = (t + (my & (0 - (t >> 63)))) << 1;
-        n = n - 1;
-    }
-    t = mx - my;
-    mx = t + (my & (0 - (t >> 63)));
-    # A zero remainder returns here, which also keeps the renormalisation loop finite.
-    if (mx == 0) { return sx; }
-    # Renormalise. The remainder is a whole multiple of y's quantum, so a result below
-    # the normal range drops only zero bits when it is shifted down to a subnormal.
-    while (mx < 0x0010_0000_0000_0000) { mx = mx << 1; ey = ey - 1; }
-    # `ey >= 1` and `ey > 1` are equivalent mutants: at ey = 1 the subnormal arm returns
-    # sx | mx, and mx's bit 52 is exactly the exponent field 1.
-    # [measured: scratch mutation run, not reproducible in-tree, 2026-10-03; cycc 6.6.14]
-    if (ey >= 1) { return sx | (ey << 52) | (mx & 0x000F_FFFF_FFFF_FFFF); }
-    return sx | (mx >> (1 - ey));
-}
+# ⛔ 3.6.0 — `f64_fmod` AND `f64_copysign` ARE NOT DEFINED HERE ANY MORE. The stdlib's `math` has both
+# from cyrius 6.7.21, so hisab's drew `duplicate fn` on every build there and, as the last
+# definition, replaced the stdlib's for the whole program. A caller gets the stdlib's under the
+# same names, with the same bits: 0 of 12,001,600 pairs differ (every pairing of 40 special values,
+# then random bits, near exponents and subnormal operands), on x86_64, aarch64 and Windows.
+# [measured: scratch p2a/eq.cyr, hisab's bodies renamed beside the stdlib's, cycc 6.7.24, 2026-12-20]
+
+# hisab_bits(b) -- the double whose bit pattern is b. For a small pattern meant as one: 1 is 2^-1074,
+# 0x1000 is 2^-1062. From cyrius 6.7.23 a bare integer constant in an f64 slot below 2^52 draws
+# "an integer stored into an f64/f32 slot keeps its integer bits", since it is usually a slip for a
+# float literal; this says it is not. Inlined: the machine code is the bare constant's.
+#inline
+public fn hisab_bits(b) { return b; }
 
 # hisab_max(a, b) / hisab_min(a, b) -- b unless a is strictly greater / less. One ordered
 # comparison, so the operands are not interchangeable and hisab relies on which is which:
@@ -488,17 +406,6 @@ public fn hisab_max(a, b) {
 public fn hisab_min(a, b) {
     if (f64_lt(a, b) == 1) { return a; }
     return b;
-}
-
-# copysign(x, y) -- magnitude of x, sign of y.
-#
-# IEEE-754 defines copysign on the SIGN BIT of y, so it is a bit operation, not a
-# comparison. Through 2.6.15 this tested `f64_lt(y, 0)`, an ORDERED comparison,
-# which is false for both -0.0 (equal to +0.0) and for a negative NaN (unordered)
-# -- so copysign(3, -0.0) returned +3 and the function could never produce -0.0 at
-# all. Splicing the bits handles every case including NaN payloads.
-public fn f64_copysign(x, y) {
-    return (x & 0x7FFF_FFFF_FFFF_FFFF) | (y & 0x8000_0000_0000_0000);
 }
 
 # f64_approx_eq(a, b, tol) -- 1 when a and b are within an ABSOLUTE tolerance, |a - b| < tol,
@@ -7318,7 +7225,7 @@ var _SRGB_INV_2_4 = 0x3FDAAAAAAAAAAAAB;                # 1.0/2.4
 # ⭐ 3.4.1: `<=`. Every double at or below the stored one is <= 0.04045 and every double
 # above it is above, so the branch is now the standard's for every input.
 # [measured: tests/abuse.tcyr "3.4.1: sRGB breakpoints"; threshold vs Fraction(0.04045)]
-public fn srgb_to_linear(c) {
+public fn hisab_srgb_to_linear(c) {
     if (f64_le(c, _SRGB_THRESHOLD_TO_LINEAR) == 1) {
         return f64_div(c, _SRGB_12_92);
     }
@@ -7326,30 +7233,30 @@ public fn srgb_to_linear(c) {
 }
 
 # The IEC 61966-2-1 sRGB encoding of one linear channel: 12.92 c for c <= 0.0031308, else
-# 1.055 c^(1/2.4) - 0.055. Same domain and channel as srgb_to_linear; the breakpoint test
+# 1.055 c^(1/2.4) - 0.055. Same domain and channel as hisab_srgb_to_linear; the breakpoint test
 # is `<=` since 3.4.1, for the same reason (the stored 0.0031308 is below 0.0031308).
 # [measured: Fraction comparison of both stored thresholds, LIE lane 2026-10-31]
-public fn linear_to_srgb(c) {
+public fn hisab_linear_to_srgb(c) {
     if (f64_le(c, _SRGB_THRESHOLD_TO_SRGB) == 1) {
         return f64_mul(c, _SRGB_12_92);
     }
     return f64_sub(f64_mul(_SRGB_1_055, ganita_f64_pow(c, _SRGB_INV_2_4)), _SRGB_0_055);
 }
 
-# srgb_to_linear on each channel of an HVec3. Returns a fresh HVec3, or 0 when it cannot
+# hisab_srgb_to_linear on each channel of an HVec3. Returns a fresh HVec3, or 0 when it cannot
 # be allocated.
 public fn srgb_to_linear_vec3(color) {
-    return hvec3_new(srgb_to_linear(HVec3_x(color)),
-      srgb_to_linear(HVec3_y(color)),
-      srgb_to_linear(HVec3_z(color)));
+    return hvec3_new(hisab_srgb_to_linear(HVec3_x(color)),
+      hisab_srgb_to_linear(HVec3_y(color)),
+      hisab_srgb_to_linear(HVec3_z(color)));
 }
 
-# linear_to_srgb on each channel of an HVec3. Returns a fresh HVec3, or 0 when it cannot
+# hisab_linear_to_srgb on each channel of an HVec3. Returns a fresh HVec3, or 0 when it cannot
 # be allocated.
 public fn linear_to_srgb_vec3(color) {
-    return hvec3_new(linear_to_srgb(HVec3_x(color)),
-      linear_to_srgb(HVec3_y(color)),
-      linear_to_srgb(HVec3_z(color)));
+    return hvec3_new(hisab_linear_to_srgb(HVec3_x(color)),
+      hisab_linear_to_srgb(HVec3_y(color)),
+      hisab_linear_to_srgb(HVec3_z(color)));
 }
 
 # ================================================================
@@ -7357,7 +7264,7 @@ public fn linear_to_srgb_vec3(color) {
 # ================================================================
 
 # (r a, g a, b a, a) as a fresh HVec4 (0 when it cannot be allocated). No range check.
-public fn premultiply_alpha(r, g, b, a) {
+public fn hisab_premultiply_alpha(r, g, b, a) {
     return hvec4_new(f64_mul(r, a), f64_mul(g, a), f64_mul(b, a), a);
 }
 
@@ -7365,7 +7272,7 @@ public fn premultiply_alpha(r, g, b, a) {
 # channel correctly rounded. a = +-0 (no coverage, so no colour to recover) returns
 # transparent black (0, 0, 0, 0) by design; a NaN alpha gives NaN in every channel.
 # Returns 0 when the HVec4 cannot be allocated.
-public fn unpremultiply_alpha(r, g, b, a) {
+public fn hisab_unpremultiply_alpha(r, g, b, a) {
     # ⛔ `a` is the homogeneous weight of a premultiplied tuple, and an absolute
     # 1e-12 discarded genuinely faint coverage as fully transparent black — losing
     # the caller's alpha too, since the live path returns `a` in w.
@@ -7374,7 +7281,7 @@ public fn unpremultiply_alpha(r, g, b, a) {
     # is not finite though r/a is: (1, 0, 0, 1) * 2^-1074 came back (0, 0, 0, 0), not
     # (1, 0, 0, 2^-1074)), and a NaN alpha, whose 1/a is NaN, the same way.
     # ⭐ 3.4.1 — the division itself, each channel once: exact a = 0 is the only alpha with
-    # no answer. [measured: tests/abuse.tcyr "3.4.1: unpremultiply_alpha", baseline 3.4.0]
+    # no answer. [measured: tests/abuse.tcyr "3.4.1: hisab_unpremultiply_alpha", baseline 3.4.0]
     if (f64_eq(a, 0) == 1) { return hvec4_zero(); }
     return hvec4_new(f64_div(r, a), f64_div(g, a), f64_div(b, a), a);
 }
@@ -7824,7 +7731,7 @@ public fn lerp_srgb_vec3(a, b, t) {
 
 # complex.cyr -- complex numbers and complex matrices
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/complex.cyr" after what it requires
-# Requires: src/error.cyr, src/f64_util.cyr (stdlib resolves via cyrius.cyml [deps]; f64_copysign)
+# Requires: src/error.cyr, src/heap.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Complex: { re: f64, im: f64 } = 16 bytes
 # ComplexMatrix: row-major { rows, cols, data_ptr } = 24 bytes
@@ -14415,7 +14322,7 @@ fn _geo_plane_dot_fast(a, b, c0, neg, out) {
     var yb = y & 0x7FFF_FFFF_FFFF_FFFF;
     if (yb < 0x0170_0000_0000_0000 || yb >= 0x7E70_0000_0000_0000) { return 0 - 2; }   # [2^-1000, 2^1000)
     var zz = f64_sub(tt, f64_sub(y, s2));
-    var eb = f64_add(f64_mul(sm, 0x39B0_0000_0000_0000), 0x4000);   # 2^-100 (sum |P| + |c0|) + 2^-1060
+    var eb = f64_add(f64_mul(sm, 0x39B0_0000_0000_0000), hisab_bits(0x4000));   # 2^-100 (sum |P| + |c0|) + 2^-1060
     if (f64_add(y, f64_add(zz, eb)) != y || f64_add(y, f64_sub(zz, eb)) != y) { return 0 - 2; }
     # y's significand as the integer m (its bits with the exponent field of 2^52), and its exponent
     # less the scales'.
@@ -16878,7 +16785,7 @@ fn _geo_xc_try(v, lo, w, r, a, hb, c, ek, out, ex) {
             }
         }
         store64(&xs + i * 8, xi);
-        store64(&es + i * 8, f64_add(e, 0x100));   # 2^-1066
+        store64(&es + i * 8, f64_add(e, hisab_bits(0x100)));   # 2^-1066
         if ((xi & 0x7FFF_FFFF_FFFF_FFFF) > m) { m = xi & 0x7FFF_FFFF_FFFF_FFFF; }
     }
     var sf = _geo_scale_for(m >> 52);
@@ -19011,7 +18918,7 @@ fn _geo_ray_tri_slow(ray, tri) {
     var one = _geo_ldexp(F64_ONE, (sr >> 52) - (sp >> 52));   # 2^(R - P): u = 1 there
     var ws = f64_sub(f64_sub(one, us), vs);
     var ew = f64_add(f64_add(f64_add(eu, ev), f64_mul(f64_add(f64_add(one, f64_abs(us)), f64_abs(vs)),
-          0x3CC0_0000_0000_0000)), 0x1000);   # (and 2^-1062 for one's rounding if subnormal)
+          0x3CC0_0000_0000_0000)), hisab_bits(0x1000));   # (and 2^-1062 for one's rounding if subnormal)
     var ts = f64_mul(f, hvec3_dot(&e2, &q));
     var et = _geo_tri_err(ts, _geo_tri_bound(&e2, &pq), f, ra);
     # A quantity fixed below its threshold is the miss, whatever the others.
@@ -19051,7 +18958,7 @@ fn _geo_perm_into(a, b, out) {
 fn _geo_tri_bound(x, p) {
     var s = f64_add(f64_add(f64_mul(f64_abs(HVec3_x(x)), HVec3_x(p)), f64_mul(f64_abs(HVec3_y(x)), HVec3_y(p))),
       f64_mul(f64_abs(HVec3_z(x)), HVec3_z(p)));
-    return f64_add(f64_mul(s, 0x3CF0_0000_0000_0000), 0x1000);   # 2^-48 = 16 eps; 2^-1062
+    return f64_add(f64_mul(s, 0x3CF0_0000_0000_0000), hisab_bits(0x1000));   # 2^-48 = 16 eps; 2^-1062
 }
 
 # A bound on |q - N/a| for the computed q = RN(RN(1/a) N), given the numerator's bound b, f = RN(1/a)
@@ -24788,7 +24695,7 @@ fn _ga_tet_margin(sup_a, shape_a, sup_b, shape_b) {
     # In the shapes' units, as _ga_proof_margin, then on the call's scale: the same bits at
     # every power-of-two scale of the shapes.
     var dr = f64_mul(f64_mul(mx, f64_from(3)), _GA_MPR_SEP_REL);
-    if (f64_lt(dr, 0x0000000000000010) == 1) { dr = 0x0000000000000010; }  # 16 * 2^-1074
+    if (f64_lt(dr, hisab_bits(0x0000000000000010)) == 1) { dr = hisab_bits(0x0000000000000010); }  # 16 * 2^-1074
     var sc = _GA_MINK_S;
     if (sc != F64_ONE) { dr = f64_div(dr, sc); }
     return dr;
@@ -25538,7 +25445,7 @@ fn _ga_hull_near(w) {
             var qz = f64_abs(f64_add(pz, f64_mul(t, ez)));
             var qm = hisab_max(qx, hisab_max(qy, qz));
             var rd = f64_add(f64_mul(f64_add(_toi_vmax(p), _toi_vmax(r)), 0x3CC0000000000000),  # 2^-51
-              0x0000000000000004);  # 4 * 2^-1074
+              hisab_bits(0x0000000000000004));  # 4 * 2^-1074
             if (f64_le(f64_add(qm, rd), tau) == 1) { return 1; }
         }
     }
@@ -28538,7 +28445,7 @@ fn _ga_proof_margin(sup_a, shape_a, sup_b, shape_b) {
         if (f64_lt(m, mb) == 1 || f64_eq(mb, mb) == 0) { m = mb; }
     }
     var dr = f64_mul(m, _GA_MPR_SEP_REL);
-    if (f64_lt(dr, 0x0000000000000010) == 1) { dr = 0x0000000000000010; }  # 16 * 2^-1074
+    if (f64_lt(dr, hisab_bits(0x0000000000000010)) == 1) { dr = hisab_bits(0x0000000000000010); }  # 16 * 2^-1074
     var sc = _GA_MINK_S;
     if (sc != 0 && sc != F64_ONE) { dr = f64_div(dr, sc); }
     _GA_DL_SM = dr;
@@ -34884,7 +34791,7 @@ fn _cga_nsq_dd(q, out) {
     if (r3 != 0) {
         # 2^-51 (64 sum |r| + |nl0|) + 2^-1060: twice the roundings' bound, 64 >= m.
         bd = f64_add(f64_mul(f64_add(f64_mul(r3, 0x4050000000000000), f64_abs(nl0)), 0x3CC0000000000000),
-          0x0000000000004000);  # 64; 2^-51; 2^-1060
+          hisab_bits(0x0000000000004000));  # 64; 2^-51; 2^-1060
     }
     var wb = w & 0x7FFF_FFFF_FFFF_FFFF;
     if (wb == 0) {
@@ -48951,7 +48858,7 @@ fn _calcx_xf(m, e) {
     if (e > 1023) { return f64_mul(m, F64_POS_INF); }
     if (e >= 0 - 1022) { return f64_mul(m, (1023 + e) << 52); }
     if (e >= 0 - 1074) { return f64_mul(m, 1 << (e + 1074)); }      # 2^e, a subnormal
-    if (e == 0 - 1075) { return f64_mul(f64_mul(m, F64_HALF), 1); }  # (m / 2) * 2^-1074
+    if (e == 0 - 1075) { return f64_mul(f64_mul(m, F64_HALF), hisab_bits(1)); }  # (m / 2) * 2^-1074
     return f64_mul(m, 0);
 }
 
@@ -56963,7 +56870,7 @@ fn _lext_dot_acc(t, s, n) {
     var res = f64_add(sh, sl);
     var nn = f64_from(n * n);
     # 4 n^2 2^-106 sum|t_i s_i| + 2 n (4 2^-1074)
-    var bnd = f64_add(f64_mul(f64_mul(nn, 0x3970000000000000), ab), f64_mul(f64_from(2 * n), 4));
+    var bnd = f64_add(f64_mul(f64_mul(nn, 0x3970000000000000), ab), f64_mul(f64_from(2 * n), hisab_bits(4)));
     if (f64_le(f64_abs(res), bnd) == 1) { return f64_from(0); }
     return _lext_pow2mul(f64_div(res, tt), es - et);
 }
@@ -58381,7 +58288,7 @@ public fn solve_pgs_checked(A, b, x, n, lo, hi, max_iter) {
         # 2^-982 up the test is the old one, bit for bit.
         # [measured: LA probes pgs, pgs2, 3.4.0 base and this tree, cycc 6.7.18, 2026-10-31]
         var pgs_tol = f64_mul(EPSILON_F64, x_mag);
-        if (f64_lt(pgs_tol, 4) == 1) { pgs_tol = 4; }   # 4 * 2^-1074
+        if (f64_lt(pgs_tol, hisab_bits(4)) == 1) { pgs_tol = hisab_bits(4); }   # 4 * 2^-1074
         if (f64_lt(max_change, pgs_tol) == 1) {
             if (sh != 0) {
                 for (var fo = 0; fo < n; fo = fo + 1) {
@@ -58812,7 +58719,7 @@ fn _lext_xld(m, e) {
     if (e == 1024) { return f64_mul(f64_mul(m, 0x4000_0000_0000_0000), (1023 + 1023) << 52); }
     if (e >= 0 - 1022) { return f64_mul(m, (1023 + e) << 52); }
     if (e < 0 - 2095) { return m & 0x8000_0000_0000_0000; }
-    return f64_mul(f64_mul(m, (1023 + e + 1074) << 52), 1);
+    return f64_mul(f64_mul(m, (1023 + e + 1074) << 52), hisab_bits(1));
 }
 
 # Is |m1| 2^e1 > thr |m2| 2^e2? For wide components (0.5 <= |m| < 1, or m = 0) and 1 <= thr <= 2,
@@ -59147,8 +59054,10 @@ fn _lext_below_rho(A, n, lam) {
             t1 = f64_add(t1, ds);
             s1 = f64_add(s1, f64_abs(ds));
         }
-        var ls1 = f64_add(f64_mul(_lext_xld(lm, le + 960 - e1x), 0x3FF0000000000002), 1);   # (1 + 2^-51), + 2^-1074
-        var r1 = f64_mul(f64_sub(f64_sub(f64_abs(t1), f64_mul(f64_mul(fn_, eps2), s1)), f64_mul(fn_, 1)), keep);
+        # (1 + 2^-51), + 2^-1074
+        var ls1 = f64_add(f64_mul(_lext_xld(lm, le + 960 - e1x), 0x3FF0000000000002), hisab_bits(1));
+        var r1 = f64_mul(f64_sub(f64_sub(f64_abs(t1), f64_mul(f64_mul(fn_, eps2), s1)),
+            f64_mul(fn_, hisab_bits(1))), keep);
         if (f64_lt(f64_mul(ls1, fn_), r1) == 1) { return 1; }
     }
     # |tr A^2| / n, scaled by 2^(960 - E2), E2 the largest exponent of a product a_ij a_ji
@@ -59178,9 +59087,11 @@ fn _lext_below_rho(A, n, lam) {
         }
     }
     var l2 = f64_mul(lm, lm);
-    var ls2 = f64_add(f64_mul(_lext_xld(_lext_xman(l2), _lext_xexp(l2) + 2 * le + 960 - e2x), 0x3FF0000000000002), 1);
+    var ls2 = f64_add(f64_mul(_lext_xld(_lext_xman(l2), _lext_xexp(l2) + 2 * le + 960 - e2x), 0x3FF0000000000002),
+      hisab_bits(1));
     var nn = f64_mul(fn_, fn_);
-    var r2 = f64_sub(f64_sub(f64_abs(t2), f64_mul(f64_mul(f64_add(nn, F64_TWO), eps2), s2)), f64_mul(nn, 1));
+    var r2 = f64_sub(f64_sub(f64_abs(t2), f64_mul(f64_mul(f64_add(nn, F64_TWO), eps2), s2)),
+      f64_mul(nn, hisab_bits(1)));
     r2 = f64_mul(r2, f64_mul(keep, keep));
     if (f64_lt(f64_mul(ls2, fn_), r2) == 1) { return 1; }
     return 0;
@@ -59235,7 +59146,7 @@ fn _lext_blk2_past(A, p, q, la) {
     if ((pm & 0x7FFF_FFFF_FFFF_FFFF) == 0) { x = f64_from(0); }
     if ((qm & 0x7FFF_FFFF_FFFF_FFFF) == 0) { y = f64_from(0); }
     # 3 2^-53 (|x| + |y|) + 2^-1072
-    var err = f64_add(f64_mul(0x3CB8000000000000, f64_add(f64_abs(x), f64_abs(y))), 4);
+    var err = f64_add(f64_mul(0x3CB8000000000000, f64_add(f64_abs(x), f64_abs(y))), hisab_bits(4));
     var lo = f64_sub(f64_abs(f64_sub(x, y)), err);
     if (f64_gt(lo, 0) == 0) { return 0; }
     # sqrt(lo 2^top) = sqrt(lo 2^r) 2^h, top = 2h + r, r in {0, 1}
@@ -59691,7 +59602,7 @@ fn _lext_deflate(M, n, v, mv, d, y, R) {
 # result lands below DBL_MIN (where it rounded, perhaps down), so it is never under x 2^e.
 fn _lext_up2(x, e) {
     var y = _lext_pow2mul(x, e);
-    if ((x & 0x7FFF_FFFF_FFFF_FFFF) != 0 && (y & 0x7FF0_0000_0000_0000) == 0) { y = f64_add(y, 1); }
+    if ((x & 0x7FFF_FFFF_FFFF_FFFF) != 0 && (y & 0x7FF0_0000_0000_0000) == 0) { y = f64_add(y, hisab_bits(1)); }
     return y;
 }
 # Gelfand's frame (3.4.0, `_lext_gelfand`): B' = D^-1 (A / |lam|) D times 2^-e0 into M (e0 to
@@ -59843,7 +59754,7 @@ fn _lext_gf_loop(M, R, T, n, d, di, z, zs, e0, thr, kmax) {
     var gu = f64_add(F64_ONE, f64_mul(f64_from(2 * n + 4), 0x3CB0000000000000));   # 1 + (2 n + 4) 2^-52
     var gr = f64_add(F64_ONE, f64_mul(f64_from(n + 4), 0x3CB0000000000000));   # 1 + (n + 4) 2^-52
     var gf = f64_add(F64_ONE, f64_mul(f64_from(n * n + 8), 0x3CB0000000000000));   # 1 + (n^2 + 8) 2^-52
-    var fl = f64_mul(f64_from(n), 0x0000000000000008);   # n 2^-1071
+    var fl = f64_mul(f64_from(n), hisab_bits(0x0000000000000008));   # n 2^-1071
     var ne = n - (n & 1);
     var e_int = e0;
     var m = 1;
@@ -60685,8 +60596,8 @@ fn _lext_gfd_loop(W, n, lgl, e0, thr, kmax) {
     var gr = f64_add(F64_ONE, f64_mul(f64_from(n + 6), 0x3CB0000000000000));   # 1 + (n + 6) 2^-52
     var gf = f64_add(F64_ONE, f64_mul(f64_from(nn + 12), 0x3CB0000000000000));   # 1 + (n^2 + 12) 2^-52
     var up1 = 0x3FF0000000000002;   # 1 + 2^-51
-    var fl = f64_mul(f64_from(n), 0x0000000000000008);   # n 2^-1071
-    var fd = f64_mul(f64_from(16 * n + 16), 0x0000000000000001);   # (16 n + 16) 2^-1074
+    var fl = f64_mul(f64_from(n), hisab_bits(0x0000000000000008));   # n 2^-1071
+    var fd = f64_mul(f64_from(16 * n + 16), hisab_bits(0x0000000000000001));   # (16 n + 16) 2^-1074
     var thl = f64_sub(thr, 0x3E10000000000000);   # 2^-30
     var ne = n + (n & 1);
     var e_int = e0;
@@ -60798,7 +60709,7 @@ fn _lext_gfd_loop(W, n, lgl, e0, thr, kmax) {
             if ((hv & 0x7FFF_FFFF_FFFF_FFFF) != 0 && (hs & 0x7FF0_0000_0000_0000) == 0) { lost = 1; }
             if ((lv & 0x7FFF_FFFF_FFFF_FFFF) != 0 && (ls & 0x7FF0_0000_0000_0000) == 0) { lost = 1; }
             # two subnormal units, rounded up past rv's own last place (a large rv absorbs an add alone)
-            if (lost == 1) { rv = f64_mul(f64_add(rv, 2), up1); }
+            if (lost == 1) { rv = f64_mul(f64_add(rv, hisab_bits(2)), up1); }
             store64(R + o2, rv);
         }
         e_int = 2 * e_int + ex;
@@ -63179,14 +63090,14 @@ public fn eigen_power(A, n, max_iter, out_val, out_vec) {
                         # (low_s / |v_i|) * 2^-1074 is at most 2^-50 < tol unless low_q is +Inf,
                         # so this trips on overflow alone (see above: the rule kept on purpose)
                         var low_q = f64_div(low_s, low_vi);
-                        if (f64_le(tol, f64_mul(low_q, 1)) == 1) { low_trip = 1; }
+                        if (f64_le(tol, f64_mul(low_q, hisab_bits(1))) == 1) { low_trip = 1; }
                     }
                     i = i + 1;
                 }
             }
             # (b): v's grid in the matvec's units, g = 2^-1074 (1 + n / |max_val|) (see above)
             if (low_trip == 0) {
-                var g2_g = f64_mul(f64_add(F64_ONE, f64_div(f64_from(n), f64_abs(max_val))), 1);
+                var g2_g = f64_mul(f64_add(F64_ONE, f64_div(f64_from(n), f64_abs(max_val))), hisab_bits(1));
                 var g2_lim = f64_mul(g2_g, (1023 + 52) << 52);
                 var g2_gs = f64_mul(g2_g, (1023 + 1000) << 52);
                 i = 0;
@@ -66015,7 +65926,7 @@ fn _lext_hf_up(b, sc) {
     v = f64_mul(v, 0x3FF0000000000010);   # 1 + 2^-48
     var y = _lext_pow2mul(v, 30 * (load64(b) + k) - sc);
     # (below DBL_MIN: one subnormal unit up, the double whose bits are 1)
-    if ((y & 0x7FF0_0000_0000_0000) == 0) { y = f64_add(y, 1); }
+    if ((y & 0x7FF0_0000_0000_0000) == 0) { y = f64_add(y, hisab_bits(1)); }
     return y;
 }
 
@@ -66154,13 +66065,13 @@ fn _lext_hf_cert(A, n, P, sc, rp, xn2, lossp) {
     var rsc = rmx;
     if (lt + 1 > rsc) { rsc = lt + 1; }
     var taus = _lext_pow2mul(F64_ONE, lt - rsc);
-    if ((taus & 0x7FF0_0000_0000_0000) == 0) { taus = f64_add(taus, 1); }   # (one subnormal unit up)
+    if ((taus & 0x7FF0_0000_0000_0000) == 0) { taus = f64_add(taus, hisab_bits(1)); }   # (one subnormal unit up)
     for (var q4 = 0; q4 < n * n; q4 = q4 + 1) {
         var u4 = load64(Ru + q4 * 8);
         var rh = f64_from(0);
         if ((u4 & 0x7FFF_FFFF_FFFF_FFFF) != 0) {
             rh = _lext_pow2mul(u4, load64(Re + q4 * 8) - rsc);
-            if ((rh & 0x7FF0_0000_0000_0000) == 0) { rh = f64_add(rh, 1); }   # (one subnormal unit up)
+            if ((rh & 0x7FF0_0000_0000_0000) == 0) { rh = f64_add(rh, hisab_bits(1)); }   # (one subnormal unit up)
         }
         store64(Ru + q4 * 8, f64_add(rh, taus));
     }
@@ -66194,7 +66105,7 @@ fn _lext_hf_cert(A, n, P, sc, rp, xn2, lossp) {
     }
     ry = f64_sqrt(ry);
     # T = |Y~| Rh (each entry plus n 2^-1073 for products lost below the subnormals)
-    var fl = f64_mul(f64_from(n), 2);   # n 2^-1073
+    var fl = f64_mul(f64_from(n), hisab_bits(2));   # n 2^-1073
     for (var i8 = 0; i8 < n; i8 = i8 + 1) {
         for (var j8 = 0; j8 < n; j8 = j8 + 1) { store64(T + (i8 * n + j8) * 8, fl); }
         for (var k8 = 0; k8 < n; k8 = k8 + 1) {
@@ -73381,7 +73292,7 @@ public fn bch_so3_3rd_order(X, Y) {
 
 # diffgeo.cyr -- differential geometry for curved spacetimes and manifolds
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/diffgeo.cyr" after what it requires
-# Requires: src/error.cyr (stdlib resolves via cyrius.cyml [deps])
+# Requires: src/error.cyr, src/f64_util.cyr, src/heap.cyr (stdlib resolves via cyrius.cyml [deps])
 #
 # Provides:
 #   Christoffel symbols, Riemann curvature tensor, Ricci tensor/scalar,
@@ -74149,8 +74060,8 @@ fn _dg_sect_dd(riemann, gs, uh, vh, dim, sb, sg, sr, eu, out) {
     var dh = load64(&t3); var dl = load64(&t3 + 8);
     var cnn = _dg_cn(2 * np) + _dg_cn(dim) + _dg_cn(np) + 7;
     var cnd = _dg_cn(2 * np) + 2 * _dg_cn(dim) + 7;
-    var en = f64_add(f64_mul(f64_mul(f64_from(cnn), _DG_U2P), na), _DG_EABS);
-    var ed = f64_add(f64_mul(f64_mul(f64_from(cnd), _DG_U2P), da), _DG_EABS);
+    var en = f64_add(f64_mul(f64_mul(f64_from(cnn), _DG_U2P), na), hisab_bits(_DG_EABS));
+    var ed = f64_add(f64_mul(f64_mul(f64_from(cnd), _DG_U2P), da), hisab_bits(_DG_EABS));
     en = f64_add(en, f64_mul(f64_mul(eu, f64_add(lsa, f64_from(17 * np * dim * dim * (dim - 1)))), _DG_ONEP));
     ed = f64_add(ed, f64_mul(f64_mul(eu, f64_add(csa, f64_from(17 * np * dim * (dim - 1)))), _DG_ONEP));
     if (f64_le(en, f64_mul(_DG_TH, f64_abs(nh))) == 0 || f64_le(ed, f64_mul(_DG_TH, f64_abs(dh))) == 0) {

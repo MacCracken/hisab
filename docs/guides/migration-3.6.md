@@ -2,7 +2,7 @@
 
 > 3.6.0 moves hisab to the current toolchain. A consumer can see four things so far:
 >
-> - **The minimum toolchain is cyrius 6.7.22** (6.6.3 through 3.5.0).
+> - **The minimum toolchain is cyrius 6.7.23** (6.6.3 through 3.5.0): it takes `f32` as a return type.
 > - **Four colour functions are renamed** with a `hisab_` prefix, so hisab and ranga build in one program.
 > - **`f64_fmod` and `f64_copysign` are the stdlib's**, under the same names and with the same bits.
 > - **Last digits move** in anything built on sine, cosine, exp, ln, pow or the inverse tangents, which are correctly
@@ -10,7 +10,7 @@
 
 ## What to do
 
-1. Set `cyrius = "6.7.22"` or later in your manifest, re-vendor `lib/` with `cyrius deps`, then move the hisab tag.
+1. Set `cyrius = "6.7.23"` or later in your manifest, re-vendor `lib/` with `cyrius deps`, then move the hisab tag.
    Below 6.7.21 the bundle still compiles, with a warning for each stdlib function that is missing, and a program that
    reaches one is refused (`refusing to emit binary with 1 reachable undefined function(s)`).
 2. Rename the colour calls, if you have any:
@@ -59,6 +59,9 @@ it takes this tag. None calls a renamed colour function. garjan (2 calls) and na
 - `num_rk4_steps(f, ctx, t0, y0, t_end, n)`: n steps of RK4 with a compensated sum; f is called as `f(ctx, t, y)`. Bind both
   halves of its Result: `var t, y = num_rk4_steps(...)`. ⚠ If you are porting from hisab 1.4.0's `rk4`, its digits move, and the
   new ones are the right ones: 1.4.0 added its correction again at every step.
+- `HVec2f`, `HVec3f` and the `hvec2f_*` / `hvec3f_*` operations: f32 vectors as records you declare (`var v: HVec2f;`),
+  passed by pointer, each result the f32 nearest its exact value. Scalars come back as `f32`, so bind them typed:
+  `var d: f32 = hvec2f_dot(&a, &b);`. This is what needs cyrius 6.7.23.
 - `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`: the composite rule hisab 1.4.0 had as
   `integral_gauss_legendre(f, a, b, panels)`, now with a context word and 5 or 16 points. Its digits are not 1.4.0's: the
   sums are compensated and the order of operations is documented in its comment.

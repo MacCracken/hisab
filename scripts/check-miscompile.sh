@@ -97,9 +97,10 @@ while [ $# -gt 0 ]; do
         *) echo "check-miscompile: unknown argument $1" >&2; exit 2 ;;
     esac
 done
-# The consumer floor: the lowest pin that compiles the bundle. 6.7.22 since 3.6.0 (the stdlib's
-# f64_fmod / f64_copysign and ganita 1.5.1); 6.6.3 through 3.5.0.
-FLOOR_PIN=6.7.22
+# The consumer floor: the lowest pin that compiles the bundle. 6.7.23 since 3.6.0 (`: f32` returns in
+# src/vecval.cyr, which 6.7.22 refuses; the stdlib's f64_fmod / f64_copysign and ganita 1.5.1 came in
+# 6.7.21 and 6.7.22); 6.6.3 through 3.5.0.
+FLOOR_PIN=6.7.23
 # The selftest's real-toolchain control: the last picker release with the defect, the first without.
 CONTROL_PINS=(6.6.4 6.6.5)
 [ ${#PINS[@]} -gt 0 ] || PINS=("$FLOOR_PIN" "$MANIFEST_PIN")

@@ -31,19 +31,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16624** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2333, edge_cases 2040, abuse 2759.
+- Suite **16661** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2370, edge_cases 2040, abuse 2759.
 - Constant gate **571/571** (41 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
 - Public surface **729** declarations (887 gate probes; all 1692 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **517** benchmarks.
+- **527** benchmarks.
 - **36** modules in `[lib]` (35 math modules and `heap.cyr`, the allocation scope), plus the
   `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 80,595 lines, 4,236,092 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (699 of 699); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (733 of 733); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -58,7 +58,8 @@ Four releases broke the API, and each has a consumer guide:
 - **3.5.0** retired 16 more, gave `world_to_screen_checked` a depth-range parameter and made 23
   public constants enum members ([`../guides/migration-3.5.md`](../guides/migration-3.5.md)).
 
-⚠ **hisab ≥ 3.6.0 requires cyrius ≥ 6.7.22** (the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1); 3.1.0 to 3.5.0
+⚠ **hisab ≥ 3.6.0 requires cyrius ≥ 6.7.23** (`f32` returns in the value-type vectors; the stdlib's `f64_fmod` /
+`f64_copysign` and ganita 1.5.1 need 6.7.22); 3.1.0 to 3.5.0
 require 6.6.3 (`public struct` + `#derive`). Measured on the 3.5.0 bundle from pinned dirs (2026-11-14):
 - 6.6.2 refuses it with the known `#derive` error.
 - Under every installed pin from 6.6.3 to 6.7.18, 37 toolchains, a cross-module program of 32 readings
@@ -136,13 +137,16 @@ have.
 |---|---|---|
 | hisab-mimamsa | all of H1 to H5 before its M0 | none left: it waits for the tag |
 | brahmanda | the quadrature rule before its M0, checked by its own plan's §5 step 0 | none left: it waits for the tag |
-| raasta | the f32 vectors before M1, the orientation sign before M4 | f32 vectors |
+| raasta | the f32 vectors before M1, the orientation sign before M4 | none left: it waits for the tag |
 
 pramana and sharira carry transcriptions and convert when they can. tara waits for ushma and kimiya to move their pins.
 
 **The rows, in the order they are worked:**
 
-1. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately),
+1. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately).
+   **The f32 records have landed** (`src/vecval.cyr`, `HVec2f` / `HVec3f`, each result correctly rounded), which is all
+   raasta's M1 needs. Left: the f64 records (`HVec2d` / `HVec3d`, the same contract; f64 inputs need exponent scaling and
+   an integer tier where products leave the double range), then glam's order for sharira.
    [`issues/2026-12-02-no-f32-value-type-vector-tier.md`](issues/2026-12-02-no-f32-value-type-vector-tier.md): packed
    records by pointer, results through out-pointers that may alias an input, no allocation. raasta needs `Vec2` first
    and each operation evaluated in f64 and rounded once; sharira needs glam 0.29.3's scalar order, quaternions and `Mat4`.
@@ -806,7 +810,7 @@ Nothing in this section is scheduled until the maintainer decides it.
    No consumer pins 2.24.x; the 2.x consumers are on 2.22.1 and 2.11.2. Backport, or mark it
    best-effort with an end version. A backport must not take 3.3.4's revert of
    `_cga_build_null_tbl`'s guard form: 2.24.0 pins cyrius 6.6.2. `D148`
-2. **Minimum cyrius 6.6.4?** Answered by 3.6.0: the floor is 6.7.22, above the fix for `&_private_fn` (6.6.4). `D144`
+2. **Minimum cyrius 6.6.4?** Answered by 3.6.0: the floor is 6.7.23, above the fix for `&_private_fn` (6.6.4). `D144`
 3. **aarch64.** `f64v_dot` is fused (`fmla`) on aarch64 and mul+add on x86. So `hvec4_dot` and
    `hquat_dot`, and through them `hquat_slerp`, give different bits on the two targets; the 3.4.0
    audit's reading of the 6.7.9 emitters adds `hquat_length` and the quaternion normalize and

@@ -5,8 +5,9 @@
 The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6.md)**.
 
 ### Breaking
-- **The minimum toolchain is cyrius 6.7.22** (6.6.3 through 3.5.0). Every direct consumer pins 6.7.18 and moves its pin
-  when it takes this tag.
+- **The minimum toolchain is cyrius 6.7.23** (6.6.3 through 3.5.0): the value-type vectors return `: f32`, which 6.7.22
+  refuses ("type 'f32' cannot be a fn return type"). Every direct consumer pins 6.7.18 and moves its pin when it takes
+  this tag. [measured: scratch p6 probe from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
 - **Four colour functions are renamed**: `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and `unpremultiply_alpha`
   take a `hisab_` prefix. ranga exports the same four names with other meanings, so a program holding both did not
   compile, or silently swapped the two sRGB functions (soorat's filing). With both bundles in one program, ranga's
@@ -21,6 +22,20 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   16 bytes and take no heap on any path (hisab-mimamsa's H4; the scalar half of `D011`). They give the allocating forms'
   bits, and out may be an operand, both, or overlap one. out = 0 returns 0; a 0 operand writes NaN + NaN i and returns 0, as
   the other `_into` forms do.
+- **vecval** (new module) — value-type vectors in f32: `HVec2f` (8 bytes) and `HVec3f` (12), packed records a caller
+  declares and passes by pointer, results through out pointers that may be an input or overlap one, nothing allocated
+  (raasta's filing, `Vec2` first, and sharira's). `hvec2f_*` / `hvec3f_*`: set, add, sub, mul, scale, div, neg, dot,
+  length, length_squared, distance, distance_squared, normalize_or_zero, try_normalize, is_finite, and `perp` /
+  `perp_dot` for Vec2, `cross` / `truncate` for Vec3. **Each result is the f32 nearest the exact value of its formula,**
+  ties to even: raasta asked for each operation evaluated in f64 and rounded once, and that rule is off by an ulp
+  where the f64 value lands on an f32 rounding midpoint, so the f64 value is used where no midpoint lies within its
+  proven error, and an exact expansion decides where one does. The distance from (0.4375, 2⁻²⁹) to (0.75·2⁻²⁴,
+  1.25·2⁻⁴⁴) is `0x3EDFFFFF`, where the f64 value rounded once is `0x3EDFFFFE`; (1, 2⁻²⁴, 2⁻⁵⁰)·(1, 1, 2⁻⁵⁰) is 1 + 2⁻²³,
+  where it is 1. Against exact rationals, 70,000 rows of seven input families, 3.5 million results: 0 wrong, the same
+  bits on aarch64. A NaN result is the first NaN input, quieted, or `0x7FC00000`, on every target. Unlike glam's f32
+  types, a length or normalisation does not overflow inside the formula: (FLT_MAX, FLT_MAX) normalizes to (√½, √½).
+  The f64 records and glam's own operation order (sharira) are still to come in 3.6.0.
+  [measured: scratch p6/vv/vvprobe.cyr with oracle32.py, x86_64 and aarch64, 2026-12-20]
 - **calc** — `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, the composite Gauss-Legendre rule with a
   context word (brahmanda's filing): 5 or 16 points a panel, `f` called as `f(ctx, x)`, nothing allocated, and an
   integrand may call it again. The 16 nodes and weights are each the double nearest the exact value, certified two ways
@@ -86,7 +101,8 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
 - **`ivl_exp` and `ivl_sin` are tighter**: each endpoint is the correctly rounded value one double outward, where it was two.
 - **The direct DST, DCT and inverse DCT** (short lengths that are not a power of two) read n/2 sines from a row on the stack,
   their index reduced as an integer, where they called sine or cosine n² times on angles that grew to nπ.
-- **A consumer build has no warnings**: 32 on 6.7.24 with 3.5.0, 0 now on 6.7.22, 6.7.23 and 6.7.24. Two were the duplicates
+- **A consumer build has no warnings**: 32 on 6.7.24 with 3.5.0, 0 now on 6.7.23 and 6.7.24 (and on 6.7.22 before the
+  value-type vectors, which that pin refuses). Two were the duplicates
   above. Thirty were integer constants in f64 slots, each read and each a deliberate bit pattern (a bound such as
   2^-1062); they are written `hisab_bits(…)`, a new public one-line inline whose machine code is the bare constant's.
   [measured: scratch consumer builds from dirs pinned to 6.7.18 and 6.7.21 to 6.7.24, 2026-12-20]

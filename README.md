@@ -10,7 +10,7 @@ Used by fifteen repos that pull `dist/hisab.cyr` SHA-locked, all on hisab 3.4.1 
 
 For expression evaluation and unit conversion, see [abaco](https://github.com/MacCracken/abaco).
 
-## ⛔ 3.6.0 needs cyrius 6.7.22 and renames four colour functions
+## ⛔ 3.6.0 needs cyrius 6.7.23 and renames four colour functions
 
 `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and `unpremultiply_alpha` take a `hisab_` prefix, because ranga
 exports the same four names with other meanings. `f64_fmod` and `f64_copysign` are the stdlib's now, with the same bits.
@@ -69,8 +69,8 @@ There is **no deprecation window**, on this migration's own evidence: a dual API
 those call sites quietly passing against the old function forever, which is the failure this release
 removes. **2.24.0 is the supported 2.x line.**
 
-⚠ **Minimum toolchain: hisab ≥ 3.6.0 requires cyrius ≥ 6.7.22**, whose stdlib has `f64_fmod` and `f64_copysign` and
-folds ganita 1.5.1. hisab 3.1.0 to 3.5.0 need 6.6.3 or later, and ⚠ **on 6.7.21 or later those releases drop a NaN in a
+⚠ **Minimum toolchain: hisab ≥ 3.6.0 requires cyrius ≥ 6.7.23**, which takes `f32` as a return type (the value-type
+vectors return one); its stdlib has `f64_fmod` and `f64_copysign` and folds ganita 1.5.1. hisab 3.1.0 to 3.5.0 need 6.6.3 or later, and ⚠ **on 6.7.21 or later those releases drop a NaN in a
 ray's box or an SDF** (fixed in 3.6.0). Bump `cyrius` in your manifest before moving the `[deps.hisab]` tag.
 
 ⚠ **Since 3.3.7 `dist/hisab.deps` names only the stdlib leaves the bundle needs** (9 since 3.4.2:
@@ -192,11 +192,11 @@ cyrius test tests/foundation.tcyr   # 1095 vec/quat/mat foundation assertions
 cyrius test tests/modules.tcyr      # 2996 per-module assertions (first part)
 cyrius test tests/modules_b.tcyr    # 1842 per-module assertions (second part)
 cyrius test tests/modules_c.tcyr    # 2209 per-module assertions (third part)
-cyrius test tests/modules_d.tcyr    # 2333 per-module assertions (the 3.5.0 repairs, 3.6.0)
+cyrius test tests/modules_d.tcyr    # 2370 per-module assertions (the 3.5.0 repairs, 3.6.0)
 cyrius test tests/edge_cases.tcyr   # 2040 degenerate-input assertions
 cyrius test tests/abuse.tcyr        # 2759 hostile-input assertions (negative indices,
                                     #   zero/huge dimensions, non-conformable operands, canaries)
-cyrius bench tests/hisab.bcyr       # 517 benchmarks
+cyrius bench tests/hisab.bcyr       # 527 benchmarks
 cyrius fuzz                         # 5 fuzz targets with invariant checks
 ```
 
@@ -210,8 +210,8 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 |--------|-------|
 | Version | 3.5.0 |
 | Library | 36 modules (35 math, plus the allocation scope), ~80,500 lines of Cyrius |
-| Tests | 16624 assertions across 8 suites |
-| Benchmarks | 517 operations |
+| Tests | 16661 assertions across 8 suites |
+| Benchmarks | 527 operations |
 | Fuzz targets | 6 seeded generators with invariant checks (vec3, quat, ray, gcd, m4_inverse, einsum notation), plus the fixed self-test buffers |
 | CLI binary | ~307 KB static ELF (`build/hisab` — version smoke test only) |
 | Toolchain | Cyrius 6.7.24 |

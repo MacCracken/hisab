@@ -1886,6 +1886,778 @@ public fn hvec4_normalize_checked(v) {
     return Ok(r);
 }
 
+# --- vecval.cyr ---
+
+# vecval.cyr -- value-type vectors: f32 and f64 records, each result correctly rounded (3.6.0)
+# Usage: shipped inside dist/hisab.cyr; in-tree, include "src/vecval.cyr" after what it requires
+# Requires: nothing of hisab's (stdlib resolves via cyrius.cyml [deps])
+#
+# HVec2f / HVec3f hold f32 components, HVec2d / HVec3d f64 ones, packed: 8, 12, 16 and 24 bytes. They are
+# records, not handles: a caller declares one (`var v: HVec2f;`) and passes its address. Every result goes
+# through an out pointer the caller owns or comes back as a scalar, and nothing is allocated on any path.
+# Every input is read before any output is written, so an out pointer may be an input, or both.
+# (raasta's and sharira's filing, 2026-12-02 and 2026-12-20; soorat, impetus and pravash carry such layers.)
+#
+# EACH RESULT IS THE DOUBLE OR FLOAT NEAREST THE EXACT VALUE OF ITS FORMULA on the given inputs, ties to
+# even: a dot product, a length, a distance, a normalized component, rounded once. For f32 that is what
+# raasta asked of each operation, "evaluated in f64 and rounded once", made exact where an f64 evaluation
+# rounded once still is not: an f64 value can land on an f32 rounding midpoint while the exact value lies
+# beside it. (1, 2^-24, 2^-50) . (1, 1, 2^-50) is 1 + 2^-24 + 2^-100; its f64 evaluation is the midpoint
+# 1 + 2^-24, which rounds to 1, and the f32 nearest the exact value is 1 + 2^-23.
+# HOW. The formula is evaluated in f64 (in double-double for the f64 tier) with a proven bound on its
+# error. Where no rounding midpoint of the result's precision lies within that bound, the evaluation's
+# rounding is the answer: nearly always, at about the cost of the f64 formula. Where one does, the sign of
+# (exact value - midpoint) is taken exactly, from an expansion of error-free products and sums (for a
+# square root, of X - m^2; for a quotient a / sqrt(X), of a^2 - m^2 X), and decides it, a tie going to the
+# even neighbour. The single operations (add, sub, mul, scale, div) are one IEEE operation each.
+#
+# NaN. A result that is NaN is the first NaN among the operation's inputs, in the order they are read
+# (a's components, then b's, then a scalar), quieted, or, where no input is NaN (Inf - Inf, 0 * Inf),
+# the quiet NaN 0x7FC00000 (f32) or 0x7FF8000000000000 (f64): the same bits on every target, where the
+# default NaN's sign differs between x86 (set) and aarch64. A negation flips the sign bit, NaN included.
+# A 0 operand (an unchecked refusal) gives NaN where a scalar is returned, and NaN components and 0 from
+# an operation with an out pointer; out = 0 returns 0.
+
+public struct HVec2f { x: f32; y: f32; }
+public struct HVec3f { x: f32; y: f32; z: f32; }
+
+enum _VvBits {
+    _VV_QNAN32 = 0x7FC00000;      # the f32 quiet NaN: bits
+    _VV_QUIET32 = 0x00400000;     # the f32 quiet bit: a mask
+    _VV_EXP32 = 0x7F800000;       # the f32 exponent field: a mask
+    _VV_ABS32 = 0x7FFFFFFF;       # the f32 magnitude: a mask
+    _VV_SIGN32 = 0x80000000;      # the f32 sign bit: a mask
+    _VV_QNAN64 = 0x7FF8_0000_0000_0000;   # the f64 quiet NaN: bits, not a value to compute with
+    _VV_SIGN64 = 0x8000_0000_0000_0000;   # the f64 sign bit: a mask, not a value
+    _VV_INF64 = 0x7FF0_0000_0000_0000;    # +Infinity
+    _VV_NINF64 = 0xFFF0_0000_0000_0000;   # -Infinity
+}
+
+enum _VvConst {
+    _VV_2P128 = 0x47F0_0000_0000_0000;    # 2^128, where f32 would round past FLT_MAX
+    _VV_SPLIT = 0x41A0_0000_0200_0000;    # 2^27 + 1, Dekker's splitter
+    _VV_B50 = 0x3CD0_0000_0000_0000;      # 2^-50
+    _VV_B49 = 0x3CE0_0000_0000_0000;      # 2^-49
+    _VV_B26 = 0x3E50_0000_0000_0000;      # 2^-26
+    _VV_2PM151 = 0x3680_0000_0000_0000;   # 2^-151
+}
+
+# ================================================================
+# Exact arithmetic on doubles
+# ================================================================
+
+# Internal: s = fl(a + b) and its exact error a + b - s at o[1] (Knuth's TwoSum); returns s.
+fn _vv_2sum(a, b, o) {
+    var s = f64_add(a, b);
+    var bv = f64_sub(s, a);
+    var av = f64_sub(s, bv);
+    store64(o, s);
+    store64(o + 8, f64_add(f64_sub(a, av), f64_sub(b, bv)));
+    return s;
+}
+
+# Internal: p = fl(a * b) and its exact error a * b - p at o[1] (Dekker's product); returns p. Exact where
+# no operand, partial product or error leaves the normal range, which holds for every call here (f32
+# inputs widened, and f64 inputs taken at a scale that keeps them inside it).
+fn _vv_2prod(a, b, o) {
+    var p = f64_mul(a, b);
+    var c = f64_mul(_VV_SPLIT, a);
+    var ah = f64_sub(c, f64_sub(c, a));
+    var al = f64_sub(a, ah);
+    var d = f64_mul(_VV_SPLIT, b);
+    var bh = f64_sub(d, f64_sub(d, b));
+    var bl = f64_sub(b, bh);
+    var e = f64_sub(f64_sub(f64_sub(p, f64_mul(ah, bh)), f64_mul(al, bh)), f64_mul(ah, bl));
+    store64(o, p);
+    store64(o + 8, f64_sub(f64_mul(al, bl), e));
+    return p;
+}
+
+# Internal: adds the double b exactly to the expansion e of n components (nonoverlapping, increasing in
+# magnitude, no zero but a lone one; Shewchuk's grow_expansion_zeroelim, in place); returns the new count.
+fn _vv_grow(e, n, b) {
+    var t: i64[2];
+    var q = b;
+    var k = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        q = _vv_2sum(q, load64(e + i * 8), &t);
+        var h = load64(&t + 8);
+        if (f64_eq(h, 0) == 0) {
+            store64(e + k * 8, h);
+            k = k + 1;
+        }
+    }
+    if (f64_eq(q, 0) == 0 || k == 0) {
+        store64(e + k * 8, q);
+        k = k + 1;
+    }
+    return k;
+}
+
+# Internal: the sign of an expansion's exact sum (-1, 0, +1): its largest component's.
+fn _vv_esign(e, n) {
+    var top = load64(e + (n - 1) * 8);
+    if (f64_gt(top, 0) == 1) { return 1; }
+    if (f64_lt(top, 0) == 1) { return 0 - 1; }
+    return 0;
+}
+
+# Internal: adds the exact product a * b (two components) to the expansion e of n; returns the new count.
+fn _vv_grow_prod(e, n, a, b) {
+    var t: i64[2];
+    _vv_2prod(a, b, &t);
+    var k = _vv_grow(e, n, load64(&t + 8));
+    return _vv_grow(e, k, load64(&t));
+}
+
+# ================================================================
+# Rounding to f32, certified
+# ================================================================
+
+# Internal: an f32's order key: its magnitude field, negated for a negative value (both zeros 0).
+fn _vv_key(b) {
+    if ((b & _VV_SIGN32) == 0) { return b & _VV_ABS32; }
+    return 0 - (b & _VV_ABS32);
+}
+
+# Internal: the f32 bits of an order key (key 0 is +0).
+fn _vv_unkey(k) {
+    if (k >= 0) { return k; }
+    return _VV_SIGN32 | (0 - k);
+}
+
+# Internal: the value of an order key as f64 bits; past the finite range, +-2^128, so that FLT_MAX's
+# midpoint with it is the threshold IEEE rounds to infinity from.
+fn _vv_kval(k) {
+    if (k >= _VV_EXP32) { return _VV_2P128; }
+    if (k <= 0 - _VV_EXP32) { return _VV_2P128 ^ _VV_SIGN64; }
+    return f32_to(_vv_unkey(k));
+}
+
+# Internal: the f32 nearest a finite value v (f64 bits) known within `bound` of the exact value T, when no
+# f32 rounding midpoint lies within `bound` of v: its bits. Otherwise -1, with the midpoint m in question
+# at info[0] and the f32 bits below and above it at info[1] and info[2]: T rounds to the one below for
+# T < m, above for T > m, and to the even one for T = m (_vv_settle).
+fn _vv_fast32(v, bound, info) {
+    var r = f32_from(v);
+    var k = _vv_key(r);
+    var x = _vv_kval(k);
+    var mu = _VV_INF64;
+    var md = _VV_NINF64;
+    if (k < _VV_EXP32) { mu = f64_mul(f64_add(x, _vv_kval(k + 1)), F64_HALF); }
+    if (k > 0 - _VV_EXP32) { md = f64_mul(f64_add(x, _vv_kval(k - 1)), F64_HALF); }
+    if (f64_gt(f64_sub(mu, v), bound) == 1 && f64_gt(f64_sub(v, md), bound) == 1) { return r; }
+    if (f64_le(f64_sub(mu, v), bound) == 1) {
+        store64(info, mu);
+        store64(info + 8, r);
+        store64(info + 16, _vv_unkey(k + 1));
+        return 0 - 1;
+    }
+    store64(info, md);
+    store64(info + 8, _vv_unkey(k - 1));
+    store64(info + 16, r);
+    return 0 - 1;
+}
+
+# Internal: the rounding _vv_fast32 (or _vv_fast64) left open, given s = sign(T - m).
+fn _vv_settle(info, s) {
+    if (s > 0) { return load64(info + 16); }
+    if (s < 0) { return load64(info + 8); }
+    if ((load64(info + 8) & 1) == 0) { return load64(info + 8); }
+    return load64(info + 16);
+}
+
+# Internal: 1 when the f32 bits b are a NaN.
+fn _vv_isnan32(b) {
+    if ((b & _VV_ABS32) > _VV_EXP32) { return 1; }
+    return 0;
+}
+
+# Internal: the NaN an f32 result takes: the first NaN among the n components at p, then the m at q,
+# quieted; 0x7FC00000 where there is none.
+fn _vv_nan32(p, n, q, m) {
+    for (var i = 0; i < n; i = i + 1) {
+        var b = load32(p + i * 4);
+        if (_vv_isnan32(b) == 1) { return b | _VV_QUIET32; }
+    }
+    for (var j = 0; j < m; j = j + 1) {
+        var c = load32(q + j * 4);
+        if (_vv_isnan32(c) == 1) { return c | _VV_QUIET32; }
+    }
+    return _VV_QNAN32;
+}
+
+# Internal: the f32 bits of fl32(v) for one IEEE operation on f32 operands a and b (f32 bits), evaluated
+# in f64 and rounded once (correctly rounded: 53 >= 2 * 24 + 2), its NaN by the rule above.
+fn _vv_op32(v, a, b) {
+    var r = f32_from(v);
+    if (_vv_isnan32(r) == 0) { return r; }
+    if (_vv_isnan32(a) == 1) { return a | _VV_QUIET32; }
+    if (_vv_isnan32(b) == 1) { return b | _VV_QUIET32; }
+    return _VV_QNAN32;
+}
+
+# Internal: the f32 bits for a scalar formula whose f64 value is v: v's NaN replaced by the rule (n
+# components at p and m at q), an infinity rounded as it is; otherwise -2 (finite: go on). No f32 bit
+# pattern is negative, so neither sentinel here can be a result.
+fn _vv_edge32(v, p, n, q, m) {
+    if (f64_eq(v, v) == 0) { return _vv_nan32(p, n, q, m); }
+    if (f64_lt(f64_abs(v), _VV_INF64) == 0) { return f32_from(v); }
+    return 0 - 2;
+}
+
+# Internal: an f32 return value from its bits.
+fn _vv_ret32(b): f32 {
+    var r: f32 = b;
+    return r;
+}
+
+# Internal: the 2 or 3 components of the f32 record at p widened exactly to f64 bits, into w.
+fn _vv_widen(p, n, w) {
+    for (var i = 0; i < n; i = i + 1) { store64(w + i * 8, f32_to(load32(p + i * 4))); }
+    return w;
+}
+
+# ================================================================
+# f32 records: the exact kernels, n = 2 or 3 components
+# ================================================================
+
+# Internal: the f32 nearest sum_i a_i b_i (a, b f32 records of n components).
+fn _vv_dot32(a, b, n) {
+    var wa: i64[3];
+    var wb: i64[3];
+    _vv_widen(a, n, &wa);
+    _vv_widen(b, n, &wb);
+    # the products are exact in f64: 24 + 24 bits, between 2^-298 and 2^256
+    var v = 0;
+    var mag = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var p = f64_mul(load64(&wa + i * 8), load64(&wb + i * 8));
+        if (i == 0) { v = p; } else { v = f64_add(v, p); }
+        mag = f64_add(mag, f64_abs(p));
+    }
+    var ed = _vv_edge32(v, a, n, b, n);
+    if (ed != 0 - 2) { return ed; }
+    # an n - 1 term sum of exact products is within (n - 1) 2^-53 of their magnitudes. Where the terms
+    # cancel, that bound can cover several f32 values around v, and the exact sum is rounded instead.
+    var e: i64[8];
+    var k = 0;
+    var bound = f64_mul(mag, _VV_B50);
+    if (f64_le(bound, f64_mul(f64_abs(v), _VV_B26)) == 1 || f64_le(bound, _VV_2PM151) == 1) {
+        var info: i64[3];
+        var r = _vv_fast32(v, bound, &info);
+        if (r >= 0) { return r; }
+        for (var j = 0; j < n; j = j + 1) { k = _vv_grow(&e, k, f64_mul(load64(&wa + j * 8), load64(&wb + j * 8))); }
+        k = _vv_grow(&e, k, f64_neg(load64(&info)));
+        return _vv_settle(&info, _vv_esign(&e, k));
+    }
+    for (var j = 0; j < n; j = j + 1) { k = _vv_grow(&e, k, f64_mul(load64(&wa + j * 8), load64(&wb + j * 8))); }
+    return _vv_round_exp32(&e, k);
+}
+
+# Internal: the sign of (expansion e of n components) - m, exactly; e is left as it was.
+fn _vv_esign_minus(e, n, m) {
+    var c: i64[8];
+    for (var i = 0; i < n; i = i + 1) { store64(&c + i * 8, load64(e + i * 8)); }
+    var k = _vv_grow(&c, n, f64_neg(m));
+    return _vv_esign(&c, k);
+}
+
+# Internal: the f32 nearest the exact sum T of the expansion e of n components (at most 8), ties to even:
+# a candidate from the expansion's approximate sum, moved one f32 at a time while an exact comparison of T
+# with the midpoint beside it says it is not the nearest. An exact zero is +0.
+fn _vv_round_exp32(e, n) {
+    var sg = _vv_esign(e, n);
+    if (sg == 0) { return 0; }
+    var t = load64(e);
+    for (var i = 1; i < n; i = i + 1) { t = f64_add(t, load64(e + i * 8)); }
+    var k = _vv_key(f32_from(t));
+    for (var it = 0; it < 64; it = it + 1) {
+        if (k < _VV_EXP32) {
+            var su = _vv_esign_minus(e, n, f64_mul(f64_add(_vv_kval(k), _vv_kval(k + 1)), F64_HALF));
+            if (su > 0 || (su == 0 && (_vv_unkey(k) & 1) == 1)) {
+                k = k + 1;
+                continue;
+            }
+        }
+        if (k > 0 - _VV_EXP32) {
+            var sd = _vv_esign_minus(e, n, f64_mul(f64_add(_vv_kval(k), _vv_kval(k - 1)), F64_HALF));
+            if (sd < 0 || (sd == 0 && (_vv_unkey(k) & 1) == 1)) {
+                k = k - 1;
+                continue;
+            }
+        }
+        it = 64;
+    }
+    if (k == 0 && sg < 0) { return _VV_SIGN32; }   # a negative value that rounds to zero is -0
+    return _vv_unkey(k);
+}
+
+# Internal: p q - r s for f32 bits, in f64 (f64 bits): the value a NaN or infinite case is judged by.
+fn _vv_det64(p, q, r, s) {
+    return f64_sub(f64_mul(f32_to(p), f32_to(q)), f64_mul(f32_to(r), f32_to(s)));
+}
+
+# Internal: the f32 nearest p q - r s for f32 bits p, q, r, s: both products exact, their difference
+# exact as a pair (TwoSum), so the pair rounds once. -2 where that difference is NaN or infinite.
+fn _vv_det32(p, q, r, s) {
+    var t: i64[2];
+    var x = _vv_2sum(f64_mul(f32_to(p), f32_to(q)), f64_neg(f64_mul(f32_to(r), f32_to(s))), &t);
+    if (f64_eq(x, x) == 0 || f64_lt(f64_abs(x), _VV_INF64) == 0) { return 0 - 2; }
+    var info: i64[3];
+    var b = _vv_fast32(x, 0, &info);
+    if (b >= 0) { return b; }
+    var err = load64(&t + 8);
+    var sg = 0;
+    if (f64_gt(err, 0) == 1) { sg = 1; }
+    if (f64_lt(err, 0) == 1) { sg = 0 - 1; }
+    return _vv_settle(&info, sg);
+}
+
+# Internal: the f32 nearest sqrt(sum_i (a_i - b_i)^2) (b = 0: the length of a), or with sq = 1 the f32
+# nearest the sum itself.
+fn _vv_norm32(a, b, n, sq) {
+    var wa: i64[3];
+    var wb: i64[3];
+    var dh: i64[3];
+    var dl: i64[3];
+    var t: i64[2];
+    _vv_widen(a, n, &wa);
+    if (b != 0) { _vv_widen(b, n, &wb); }
+    # each difference exactly, as dh + dl (TwoSum); its square from dh alone is within 3 2^-53
+    var x = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var hi = load64(&wa + i * 8);
+        var lo = 0;
+        if (b != 0) {
+            hi = _vv_2sum(hi, f64_neg(load64(&wb + i * 8)), &t);
+            lo = load64(&t + 8);
+        }
+        store64(&dh + i * 8, hi);
+        store64(&dl + i * 8, lo);
+        var sqi = f64_mul(hi, hi);
+        if (i == 0) { x = sqi; } else { x = f64_add(x, sqi); }
+    }
+    var mb = n;
+    if (b == 0) { mb = 0; }
+    var v = x;
+    if (sq == 0) { v = f64_sqrt(x); }
+    var ed = _vv_edge32(v, a, n, b, mb);
+    if (ed != 0 - 2) { return ed; }
+    # the sum is within 2^-50 of itself, its root within 2^-51 + 2^-53
+    var info: i64[3];
+    var r = _vv_fast32(v, f64_mul(v, _VV_B49), &info);
+    if (r >= 0) { return r; }
+    # exactly: sum_i (dh_i^2 + 2 dh_i dl_i + dl_i^2) - m (or - m^2 for the root, m >= 0 there)
+    var m = load64(&info);
+    if (sq == 0 && f64_lt(m, 0) == 1) { return _vv_settle(&info, 1); }
+    var e: i64[24];
+    var k = 0;
+    for (var j = 0; j < n; j = j + 1) {
+        var h = load64(&dh + j * 8);
+        var l = load64(&dl + j * 8);
+        k = _vv_grow_prod(&e, k, h, h);
+        k = _vv_grow_prod(&e, k, f64_add(h, h), l);
+        k = _vv_grow_prod(&e, k, l, l);
+    }
+    if (sq == 0) { m = f64_mul(m, m); }
+    k = _vv_grow(&e, k, f64_neg(m));
+    return _vv_settle(&info, _vv_esign(&e, k));
+}
+
+# Internal: the f32 nearest c / sqrt(X), X = sum_i a_i^2 > 0 finite, for the component c (f32 bits) of a.
+fn _vv_unit32(c, wa, n, x) {
+    var wc = f32_to(c);
+    if (f64_eq(wc, 0) == 1) { return c; }
+    var v = f64_div(wc, f64_sqrt(x));
+    var info: i64[3];
+    var r = _vv_fast32(f64_abs(v), f64_mul(f64_abs(v), _VV_B49), &info);
+    if (r < 0) {
+        # |c| / sqrt(X) against m >= 0: the sign of c^2 - m^2 X, all of it exact
+        var m = load64(&info);
+        if (f64_lt(m, 0) == 1) {
+            r = _vv_settle(&info, 1);
+        } else {
+            var e: i64[16];
+            var m2 = f64_mul(m, m);
+            var k = _vv_grow_prod(&e, 0, wc, wc);
+            for (var j = 0; j < n; j = j + 1) {
+                var aj = load64(wa + j * 8);
+                k = _vv_grow_prod(&e, k, f64_neg(m2), f64_mul(aj, aj));
+            }
+            r = _vv_settle(&info, _vv_esign(&e, k));
+        }
+    }
+    return r | (c & _VV_SIGN32);
+}
+
+# Internal: a normalized into out (n components), each the f32 nearest a_i / |a|; 0 with out untouched where
+# a has a NaN or infinite component or is 0 (glam's normalize_or_zero and try_normalize answer zero there).
+fn _vv_normalize32(out, a, n) {
+    var wa: i64[3];
+    _vv_widen(a, n, &wa);
+    var x = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var ai = load64(&wa + i * 8);
+        if (f64_lt(f64_abs(ai), _VV_INF64) == 0) { return 0; }
+        x = f64_add(x, f64_mul(ai, ai));
+    }
+    if (f64_eq(x, 0) == 1) { return 0; }
+    # every square and their sum are exact to 2^-50 relative and finite: X <= 3 FLT_MAX^2 < 2^769
+    var c: i64[3];
+    for (var j = 0; j < n; j = j + 1) { store64(&c + j * 8, _vv_unit32(load32(a + j * 4), &wa, n, x)); }
+    for (var k = 0; k < n; k = k + 1) { store32(out + k * 4, load64(&c + k * 8)); }
+    return out;
+}
+
+# Internal: out = a op b component-wise for n components (op 0 add, 1 sub, 2 mul), each one IEEE f32
+# operation; returns out.
+fn _vv_cw32(out, a, b, n, op) {
+    var r: i64[3];
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load32(a + i * 4);
+        var y = load32(b + i * 4);
+        var wx = f32_to(x);
+        var wy = f32_to(y);
+        var v = f64_add(wx, wy);
+        if (op == 1) { v = f64_sub(wx, wy); }
+        if (op == 2) { v = f64_mul(wx, wy); }
+        store64(&r + i * 8, _vv_op32(v, x, y));
+    }
+    for (var j = 0; j < n; j = j + 1) { store32(out + j * 4, load64(&r + j * 8)); }
+    return out;
+}
+
+# Internal: out = a * s (op 0) or a / s (op 1), n components, s f32 bits; returns out.
+fn _vv_sc32(out, a, s, n, op) {
+    var r: i64[3];
+    var ws = f32_to(s);
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load32(a + i * 4);
+        var v = f64_mul(f32_to(x), ws);
+        if (op == 1) { v = f64_div(f32_to(x), ws); }
+        store64(&r + i * 8, _vv_op32(v, x, s));
+    }
+    for (var j = 0; j < n; j = j + 1) { store32(out + j * 4, load64(&r + j * 8)); }
+    return out;
+}
+
+# Internal: NaN into the n components of the f32 record out (a 0 operand's answer); returns 0.
+fn _vv_nanout32(out, n) {
+    for (var i = 0; i < n; i = i + 1) { store32(out + i * 4, _VV_QNAN32); }
+    return 0;
+}
+
+# Internal: 1 when the n f32 components at a are all finite.
+fn _vv_finite32(a, n) {
+    for (var i = 0; i < n; i = i + 1) { if ((load32(a + i * 4) & _VV_EXP32) == _VV_EXP32) { return 0; } }
+    return 1;
+}
+
+# ================================================================
+# HVec2f
+# ================================================================
+
+# Writes (x, y) into the HVec2f out; returns out (0 for out = 0).
+# [measured: tests/modules_d.tcyr, group "3.6.0: HVec2f and HVec3f"]
+public fn hvec2f_set(out, x: f32, y: f32) {
+    if (out == 0) { return 0; }
+    var bx: i64 = x;
+    var by: i64 = y;
+    store32(out, bx);
+    store32(out + 4, by);
+    return out;
+}
+
+# a + b into out, each component one IEEE addition; returns out.
+public fn hvec2f_add(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 2); }
+    return _vv_cw32(out, a, b, 2, 0);
+}
+
+# a - b into out; returns out.
+public fn hvec2f_sub(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 2); }
+    return _vv_cw32(out, a, b, 2, 1);
+}
+
+# a * b component-wise into out; returns out.
+public fn hvec2f_mul(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 2); }
+    return _vv_cw32(out, a, b, 2, 2);
+}
+
+# a * s into out, each component one IEEE product; returns out.
+public fn hvec2f_scale(out, a, s: f32) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 2); }
+    var sb: i64 = s;
+    return _vv_sc32(out, a, sb, 2, 0);
+}
+
+# a / s into out, each component one IEEE quotient (glam's Vec2 / f32); returns out.
+public fn hvec2f_div(out, a, s: f32) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 2); }
+    var sb: i64 = s;
+    return _vv_sc32(out, a, sb, 2, 1);
+}
+
+# -a into out, each sign bit flipped (exact; a NaN keeps its payload); returns out.
+public fn hvec2f_neg(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 2); }
+    var x = load32(a);
+    var y = load32(a + 4);
+    store32(out, x ^ _VV_SIGN32);
+    store32(out + 4, y ^ _VV_SIGN32);
+    return out;
+}
+
+# (-y, x), a turned a quarter counter-clockwise (glam's perp), exact; returns out.
+public fn hvec2f_perp(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 2); }
+    var x = load32(a);
+    var y = load32(a + 4);
+    store32(out, y ^ _VV_SIGN32);
+    store32(out + 4, x);
+    return out;
+}
+
+# a . b, the f32 nearest ax bx + ay by.
+public fn hvec2f_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    var r = _vv_det32(load32(a), load32(b), load32(a + 4) ^ _VV_SIGN32, load32(b + 4));
+    if (r == 0 - 2) { r = _vv_dot32(a, b, 2); }
+    return _vv_ret32(r);
+}
+
+# a x b's z, the f32 nearest ax by - ay bx (glam's perp_dot): its sign is the turn from a to b, exactly.
+public fn hvec2f_perp_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    var r = _vv_det32(load32(a), load32(b + 4), load32(a + 4), load32(b));
+    if (r == 0 - 2) {
+        var v = f64_sub(f64_mul(f32_to(load32(a)), f32_to(load32(b + 4))),
+          f64_mul(f32_to(load32(a + 4)), f32_to(load32(b))));
+        r = _vv_edge32(v, a, 2, b, 2);
+    }
+    return _vv_ret32(r);
+}
+
+# |a|^2, the f32 nearest ax^2 + ay^2.
+public fn hvec2f_length_squared(a): f32 {
+    if (a == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, 0, 2, 1));
+}
+
+# |a|, the f32 nearest sqrt(ax^2 + ay^2).
+public fn hvec2f_length(a): f32 {
+    if (a == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, 0, 2, 0));
+}
+
+# |a - b|^2, the f32 nearest the exact sum of the squared differences.
+public fn hvec2f_distance_squared(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, b, 2, 1));
+}
+
+# |a - b|, the f32 nearest the exact distance.
+public fn hvec2f_distance(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, b, 2, 0));
+}
+
+# a / |a| into out, each component the f32 nearest a_i / |a|; where a is 0 or has a NaN or infinite
+# component, (+0, +0) (glam's normalize_or_zero). Returns out.
+public fn hvec2f_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 2); }
+    if (_vv_normalize32(out, a, 2) == 0) {
+        store32(out, 0);
+        store32(out + 4, 0);
+    }
+    return out;
+}
+
+# a / |a| into out as hvec2f_normalize_or_zero, returning 1; where a is 0 or not finite, 0 and out
+# untouched (glam's try_normalize).
+public fn hvec2f_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    if (_vv_normalize32(out, a, 2) == 0) { return 0; }
+    return 1;
+}
+
+# 1 when both components are finite, else 0 (0 for a = 0).
+public fn hvec2f_is_finite(a) {
+    if (a == 0) { return 0; }
+    return _vv_finite32(a, 2);
+}
+
+# ================================================================
+# HVec3f
+# ================================================================
+
+# Writes (x, y, z) into the HVec3f out; returns out (0 for out = 0).
+# [measured: tests/modules_d.tcyr, group "3.6.0: HVec2f and HVec3f"]
+public fn hvec3f_set(out, x: f32, y: f32, z: f32) {
+    if (out == 0) { return 0; }
+    var bx: i64 = x;
+    var by: i64 = y;
+    var bz: i64 = z;
+    store32(out, bx);
+    store32(out + 4, by);
+    store32(out + 8, bz);
+    return out;
+}
+
+# a + b into out, each component one IEEE addition; returns out.
+public fn hvec3f_add(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 3); }
+    return _vv_cw32(out, a, b, 3, 0);
+}
+
+# a - b into out; returns out.
+public fn hvec3f_sub(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 3); }
+    return _vv_cw32(out, a, b, 3, 1);
+}
+
+# a * b component-wise into out; returns out.
+public fn hvec3f_mul(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 3); }
+    return _vv_cw32(out, a, b, 3, 2);
+}
+
+# a * s into out; returns out.
+public fn hvec3f_scale(out, a, s: f32) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 3); }
+    var sb: i64 = s;
+    return _vv_sc32(out, a, sb, 3, 0);
+}
+
+# a / s into out (glam's Vec3 / f32); returns out.
+public fn hvec3f_div(out, a, s: f32) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 3); }
+    var sb: i64 = s;
+    return _vv_sc32(out, a, sb, 3, 1);
+}
+
+# -a into out, each sign bit flipped; returns out.
+public fn hvec3f_neg(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 3); }
+    var x = load32(a);
+    var y = load32(a + 4);
+    var z = load32(a + 8);
+    store32(out, x ^ _VV_SIGN32);
+    store32(out + 4, y ^ _VV_SIGN32);
+    store32(out + 8, z ^ _VV_SIGN32);
+    return out;
+}
+
+# a . b, the f32 nearest ax bx + ay by + az bz.
+public fn hvec3f_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_dot32(a, b, 3));
+}
+
+# a x b into out, right-handed, each component the f32 nearest its exact value (ay bz - az by, az bx -
+# ax bz, ax by - ay bx); returns out.
+public fn hvec3f_cross(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vv_nanout32(out, 3); }
+    var ax = load32(a);
+    var ay = load32(a + 4);
+    var az = load32(a + 8);
+    var bx = load32(b);
+    var by = load32(b + 4);
+    var bz = load32(b + 8);
+    var x = _vv_det32(ay, bz, az, by);
+    var y = _vv_det32(az, bx, ax, bz);
+    var z = _vv_det32(ax, by, ay, bx);
+    if (x == 0 - 2 || y == 0 - 2 || z == 0 - 2) {
+        # a NaN or infinite term: the f64 formula, its NaN by the rule (a's components, then b's)
+        if (x == 0 - 2) { x = _vv_edge32(_vv_det64(ay, bz, az, by), a, 3, b, 3); }
+        if (y == 0 - 2) { y = _vv_edge32(_vv_det64(az, bx, ax, bz), a, 3, b, 3); }
+        if (z == 0 - 2) { z = _vv_edge32(_vv_det64(ax, by, ay, bx), a, 3, b, 3); }
+    }
+    store32(out, x);
+    store32(out + 4, y);
+    store32(out + 8, z);
+    return out;
+}
+
+# |a|^2, the f32 nearest ax^2 + ay^2 + az^2.
+public fn hvec3f_length_squared(a): f32 {
+    if (a == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, 0, 3, 1));
+}
+
+# |a|, the f32 nearest the exact length.
+public fn hvec3f_length(a): f32 {
+    if (a == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, 0, 3, 0));
+}
+
+# |a - b|^2, the f32 nearest the exact value.
+public fn hvec3f_distance_squared(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, b, 3, 1));
+}
+
+# |a - b|, the f32 nearest the exact distance.
+public fn hvec3f_distance(a, b): f32 {
+    if (a == 0 || b == 0) { return _vv_ret32(_VV_QNAN32); }
+    return _vv_ret32(_vv_norm32(a, b, 3, 0));
+}
+
+# a / |a| into out, each component the f32 nearest a_i / |a|; (+0, +0, +0) where a is 0 or not finite.
+# Returns out.
+public fn hvec3f_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 3); }
+    if (_vv_normalize32(out, a, 3) == 0) {
+        store32(out, 0);
+        store32(out + 4, 0);
+        store32(out + 8, 0);
+    }
+    return out;
+}
+
+# a / |a| into out, returning 1; 0 and out untouched where a is 0 or not finite.
+public fn hvec3f_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    if (_vv_normalize32(out, a, 3) == 0) { return 0; }
+    return 1;
+}
+
+# 1 when all three components are finite, else 0 (0 for a = 0).
+public fn hvec3f_is_finite(a) {
+    if (a == 0) { return 0; }
+    return _vv_finite32(a, 3);
+}
+
+# (x, y) of a into the HVec2f out (glam's truncate), exact; returns out.
+public fn hvec3f_truncate(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vv_nanout32(out, 2); }
+    var x = load32(a);
+    var y = load32(a + 4);
+    store32(out, x);
+    store32(out + 4, y);
+    return out;
+}
+
 # --- quat.cyr ---
 
 # quat.cyr -- quaternion type for 3D rotations
@@ -10393,7 +11165,7 @@ public fn ivl_sqrt(iv) {
 # is within half an ulp of v, so it lies strictly between the doubles on either side of it. Through
 # 3.5.0 v came from f64_exp / f64_sin, whose contract is 1 ulp, and the step was two. That also
 # needed a check that the toolchain's sin meets the contract, since cyrius below 6.6.9 compiled it to
-# the x87 fsin and ivl_sin had to answer [-1, 1]; the bundle's floor (6.7.22) is past that, and
+# the x87 fsin and ivl_sin had to answer [-1, 1]; the bundle's floor (6.7.23) is past that, and
 # the `_cr` functions are integer and f64 arithmetic of ganita's own on every target.
 fn _ivl_tr_dn(v, x) {
     var ax = x & 0x7FFF_FFFF_FFFF_FFFF;

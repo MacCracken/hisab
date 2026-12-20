@@ -3,9 +3,10 @@
 > Equation reference: see [`math.md`](math.md) (CGA operators + a catalogue index
 > of the library's other formula families).
 >
-> hisab v3.5.0 — 35 math modules and the allocation scope (`heap.cyr`) in `src/`, plus the bundle's
+> hisab v3.5.0 — 36 math modules (3.6.0: `vecval.cyr`) and the allocation scope (`heap.cyr`) in `src/`, plus the bundle's
 > `visibility.cyr` marker, 80,513 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
-> 6.7.24; a consumer needs cyrius ≥ 6.7.22 (the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3 through 3.5.0).
+> 6.7.24; a consumer needs cyrius ≥ 6.7.23 (`f32` returns; the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3
+> through 3.5.0).
 
 ## Module Map
 
@@ -22,6 +23,8 @@ hisab (Cyrius)
 │   ├── vec2.cyr           — HVec2: 2D f64 vector (heap-allocated)
 │   ├── vec3.cyr           — HVec3: 3D f64 vector with cross, reflect, min/max (SIMD f64v)
 │   ├── vec4.cyr           — HVec4: 4D f64 vector, Vec3 conversion (SIMD f64v)
+│   ├── vecval.cyr         — HVec2f / HVec3f (3.6.0): f32 records by pointer, no allocation, each result the
+│   │                        float nearest its exact value
 │   ├── quat.cyr           — HQuat: quaternion with slerp, rotation, axis-angle
 │   ├── mat3.cyr           — 3x3 matrix: mul, inverse, determinant, from_quat
 │   └── mat4.cyr           — 4x4 matrix: inverse, SRT, projections, look-at
@@ -152,6 +155,7 @@ took any of the others through hisab's sidecar must declare it.
 | `error` | *(standalone)* |
 | `f64_util` | *(standalone)* |
 | `heap` | *(standalone)* |
+| `vecval` | *(standalone)* |
 | `interval` | `f64_util` `heap` |
 | `tensor` | `error` `heap` |
 | `symbolic` | `error` `heap` |

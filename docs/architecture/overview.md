@@ -39,11 +39,11 @@ hisab (Cyrius)
 │
 ├── Collision
 │   ├── collision_core.cyr — sequential-impulse solver
-│   └── collision_mesh.cyr — convex hull 2D (monotone chain), triangulation (ear clipping), Delaunay
+│   └── collision_mesh.cyr — exact 2D orientation sign, convex hull 2D (monotone chain), triangulation (ear clipping), Delaunay
 │                             (Bowyer-Watson), half-edge mesh, island detection (union-find)
 │
 ├── Calculus
-│   ├── calc.cyr           — Derivative, Simpson/Gauss-Legendre, Bezier, easing, Perlin 2D
+│   ├── calc.cyr           — Derivative, Simpson/Gauss-Legendre (composite, with a context), Bezier, easing, Perlin 2D
 │   ├── calc_ext.cyr       — Gradient/Jacobian/Hessian, adaptive Simpson, B-spline, NURBS,
 │   │                         Hermite TCB, monotone cubic, 3D Perlin noise
 │   └── noise_simplex.cyr  — Simplex noise (2D/3D)

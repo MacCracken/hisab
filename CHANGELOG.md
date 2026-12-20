@@ -21,6 +21,25 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   16 bytes and take no heap on any path (hisab-mimamsa's H4; the scalar half of `D011`). They give the allocating forms'
   bits, and out may be an operand, both, or overlap one. out = 0 returns 0; a 0 operand writes NaN + NaN i and returns 0, as
   the other `_into` forms do.
+- **calc** — `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, the composite Gauss-Legendre rule with a
+  context word (brahmanda's filing): 5 or 16 points a panel, `f` called as `f(ctx, x)`, nothing allocated, and an
+  integrand may call it again. The 16 nodes and weights are each the double nearest the exact value, certified two ways
+  (MPFR at 400 bits, and the exact sign of P₁₆ at each node's rounding midpoints); the 5-point table already was. Its order
+  of operations is written into its comment as part of the contract: panel edges a + k H with the last one b, mid = lo +
+  half, samples in ascending node order, and Neumaier compensation within each panel and across panels. A panel sum that
+  overflows with finite samples is retaken at a quarter scale, a width past DBL_MAX or a half-width below DBL_MIN is
+  integrated in `calc.cyr`'s frames, and a zero width is +0 with no call. A NaN result has one set of bits on every target:
+  the first NaN sample, quieted, or `0x7FF8000000000000` where infinities cancelled (x86's default NaN has the sign bit set,
+  aarch64's does not; the first build of this rule differed there). Against exact rationals: 1,000 panels of 0.1 over
+  [0, 1] give 0.1 to 0.4 ulp (a plain sum, 125), 16 points on 1/(1 + x²) over [0, 1] are 0.72 ulp from π/4 in 4 panels
+  and the double nearest it in 8, and 2⁵² over [0, 2⁻¹⁰⁷⁴] is DBL_MIN exactly. [measured: scratch p5/gl.py, gen.py with the binary64 model glmodel.py, 2026-12-20]
+- **collision_mesh** — `orient2d_sign(ax, ay, bx, by, cx, cy)`, the sign of (b − a) × (c − a), exact for every finite
+  coordinate (raasta's filing). It is the predicate `convex_hull_2d`, `triangulate_polygon` and `delaunay_2d` decide with,
+  made public: `Ok(−1 | 0 | +1)`, and `Err(HSB_ERR_INVALID_INPUT)` for a NaN or infinite coordinate, a triangle with no
+  orientation (0 would say collinear). Its exact tiers work in scratch on the call's own stack, passed down as parameters,
+  so it takes no heap and shares nothing: on 8 threads at once, 512,000 calls over every tier gave 0 wrong signs, where the
+  same calls through the builders' shared scratch gave 64,558. `check-heap-globals.sh` proves no global is reachable from
+  it. [measured: scratch p5/thr probe, two runs, 2026-12-20]
 - **num** — `num_rk4_steps(f, ctx, t0, y0, t_end, n)` integrates y' = f(t, y) over n equal steps (hisab-mimamsa's H5). f is
   called as `f(ctx, t, y)`, the last stage falls on t_end exactly, the steps run backward when t_end is below t0, and
   nothing is allocated. Spans past DBL_MAX and down to 2^-1074 are integrated like any other. It answers `Ok(y)`, or
@@ -37,6 +56,9 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   [measured: scratch p4/forms.py, 80 and 24 random spans against a 50-digit map; oracle/rk.py, 2026-12-20]
 
 ### Changed
+- **The exact orientation's tiers take their scratch as parameters** (`collision_mesh.cyr`): the builders pass theirs from
+  `_col_scratch_call`'s frame as before, and no sign moves; 6,000 near-collinear triples at every scale agree with the
+  builders' predicate.
 - **`cx_mul`, `cx_div` and `cx_inv` share one implementation with the `_into` forms**, and no bit moves: 0 of 2,456,976 operand
   sets each (26 edge values in every position, 10^6 of any bit pattern, 10^6 ordinary). [measured: scratch p4/bits.cyr, Part 3's
   tree and this one, 2026-12-20]

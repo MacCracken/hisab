@@ -1,6 +1,7 @@
 # hisab decides 2D orientation exactly but keeps the function private, so a consumer can't ask which side of a line a point is on — open
 
-**Status:** 🟡 **OPEN** (feature request) — checked on cyrius 6.7.24 against the bundle in the uncommitted 3.6.0 tree, 2026-12-20.
+**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (part 5, 2026-12-20): `orient2d_sign(ax, ay, bx, by, cx, cy)`. Archived with its paired run when 3.6.0 is
+cut; see the CHANGELOG's `[Unreleased]` Added section.
 **Filed:** 2026-12-20, from the plan of raasta's Rust → Cyrius port.
 **Reporter:** raasta 2.0.0 port (upstream ledger L2; `raasta/docs/development/raasta-port-plan.md` §10).
 **Severity:** **Medium.** It gates raasta's navmesh milestone (M4), not its start. The maintainer, 2026-12-20, wants what raasta

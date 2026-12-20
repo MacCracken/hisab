@@ -948,6 +948,232 @@ fn _calc_gauss5_wide(s0, s1, s2, s3, s4, half, p) {
 }
 
 # ================================================================
+# Composite Gauss-Legendre with a context word (3.6.0)
+# ================================================================
+# The 16-point rule's positive nodes on [-1, 1], ascending, and their weights: each the binary64
+# nearest the exact value, certified two ways (MPFR at 400 bits; for each node the exact sign of
+# P_16 at the two rounding midpoints around it, for each weight its distance from them).
+# [measured: scratch p5/gl.py, 2026-12-20] The 5-point rule is _CalcG5's, correctly rounded too.
+enum _CalcGl16 {
+    _CALC_GL16_X0 = 0x3FB852BD6676A9F9;   # 0.09501250983763744
+    _CALC_GL16_X1 = 0x3FD205CAE642337C;   # 0.2816035507792589
+    _CALC_GL16_X2 = 0x3FDD50259A43A772;   # 0.45801677765722737
+    _CALC_GL16_X3 = 0x3FE3C5A466D5E8B8;   # 0.6178762444026438
+    _CALC_GL16_X4 = 0x3FE82C45DDA4726B;   # 0.755404408355003
+    _CALC_GL16_X5 = 0x3FEBB3403514E483;   # 0.8656312023878318
+    _CALC_GL16_X6 = 0x3FEE39F56616F9B0;   # 0.9445750230732326
+    _CALC_GL16_X7 = 0x3FEFA92C264D787E;   # 0.9894009349916499
+    _CALC_GL16_W0 = 0x3FC83FEAE80E4DFC;   # 0.1894506104550685
+    _CALC_GL16_W1 = 0x3FC75F8C77E0C00F;   # 0.18260341504492358
+    _CALC_GL16_W2 = 0x3FC5A6EBBB5A75FC;   # 0.16915651939500254
+    _CALC_GL16_W3 = 0x3FC325F61BCA3CBF;   # 0.14959598881657674
+    _CALC_GL16_W4 = 0x3FBFE7AF2BAD386A;   # 0.12462897125553388
+    _CALC_GL16_W5 = 0x3FB85C4EE79CC258;   # 0.09515851168249279
+    _CALC_GL16_W6 = 0x3FAFDFB1A2C1265D;   # 0.062253523938647894
+    _CALC_GL16_W7 = 0x3F9BCDDAB4B7C211;   # 0.027152459411754096
+}
+enum _CalcGlBits {
+    _CALC_GL_SIGN = 0x8000_0000_0000_0000;   # the sign bit: a mask, not a value
+    _CALC_GL_QUIET = 0x0008_0000_0000_0000;  # the quiet bit: a mask, not a value
+    _CALC_GL_QNAN = 0x7FF8_0000_0000_0000;   # the quiet NaN
+}
+
+# Internal: Neumaier's step. (s, c) += t, s the running sum at out[0] and c its correction at
+# out[1]; c takes what s + t rounded off, from the larger operand's side.
+fn _calc_gl_add(out, t) {
+    var s = load64(out);
+    var sn = f64_add(s, t);
+    var e = f64_add(f64_sub(s, sn), t);
+    if (f64_lt(f64_abs(s), f64_abs(t)) == 1) { e = f64_add(f64_sub(t, sn), s); }
+    store64(out, sn);
+    store64(out + 8, f64_add(load64(out + 8), e));
+    return 0;
+}
+
+# Internal: s + c of a Neumaier pair; s itself when s is not finite (the IEEE sum's own infinity
+# or NaN, which s - sn in the corrections has made NaN), and when c is zero, so that a sum of -0
+# terms is -0 as the IEEE sum is (c, a sum of +0 errors, would turn it +0).
+fn _calc_gl_total(acc) {
+    var s = load64(acc);
+    if (f64_lt(f64_abs(s), F64_POS_INF) == 0) { return s; }
+    var c = load64(acc + 8);
+    if (f64_eq(c, 0) == 1) { return s; }
+    return f64_add(s, c);
+}
+
+# Internal: one panel's weighted sum sum_j (w_j q) f_j, in node order, compensated; q = 1, or 1/4
+# when that sum overflowed with every sample finite.
+fn _calc_gl_wsum(fs, wi, n, q) {
+    var acc: i64[2];
+    store64(&acc, f64_mul(f64_mul(load64(wi), load64(fs)), q));
+    store64(&acc + 8, 0);
+    for (var j = 1; j < n; j = j + 1) {
+        _calc_gl_add(&acc, f64_mul(f64_mul(load64(wi + j * 8), load64(fs + j * 8)), q));
+    }
+    return _calc_gl_total(&acc);
+}
+
+# calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out): the composite Gauss-Legendre rule
+# on [a, b] in `panels` equal panels of `points` nodes each, 5 or 16 (3.6.0; brahmanda's filing).
+# The 5-point rule is exact for a polynomial of degree 9 on each panel, the 16-point one for degree
+# 31, up to the rounding of the samples and of the sums.
+# f:      function pointer, called as fncall2(f, ctx, x): returns f(x) (f64). points * panels
+#         calls, in the order below. It may call this function again, with its own context.
+# ctx:    a word passed to f unchanged (the integrand's parameters; any value).
+# a, b:   the interval (f64); b < a gives the oriented integral, -(the integral over [b, a]).
+# out:    the f64 result is written here.
+# Returns Ok(0). Err(HSB_ERR_INVALID_INPUT), out untouched and f never called, for panels below 1,
+# points other than 5 or 16, f = 0 or out = 0. b - a exactly 0 writes +0 and calls no f. A NaN
+# sample gives NaN, an infinite one the IEEE sum's infinity or NaN. Nothing is allocated (the
+# samples of one panel sit on the stack), and no state outlives the call.
+#
+# THE ORDER OF OPERATIONS is part of the contract (a consumer models it bit for bit; changing it
+# changes answers):
+#   1. H = (b - a) / panels. If a panel's half-width H / 2 is below DBL_MIN, or b - a overflows,
+#      the nodes are laid in _calc_frame's frame p (b - a past DBL_MAX: p = -1, a and b halved; a
+#      half-width below DBL_MIN at a non-zero width: p = 600, a and b times 2^600), and steps 2
+#      to 6 run on a * 2^p, b * 2^p and H = (b2^p - a2^p) / panels. Otherwise p = 0, the plain
+#      arithmetic.
+#   2. The panel edges are e_0 = a, e_k = a + k H for 0 < k < panels (k H one product, then one
+#      sum), and e_panels = b exactly. Panel k is [lo, hi] = [e_k, e_(k+1)]: adjacent panels share
+#      their edge, and every node lies in [a, b].
+#   3. half = (hi - lo) * 0.5 and mid = lo + half (no lo + hi, which can overflow).
+#   4. The nodes are x_j = mid + half * t_j for j = 0 .. points - 1, t_j the table's nodes in
+#      ascending order (the negative ones the table's with the sign bit set; the 5-point centre
+#      t = 0, so x = mid + half * 0); with p != 0, x_j is mapped back by 2^-p. The samples are
+#      f(ctx, x_j) in that order: ascending x for a < b.
+#   5. The panel's sum S = sum_j w_j f_j, each term the product w_j * f_j, added in node order j
+#      with Neumaier's compensation (s from term 0, then s, c += term), S = s + c (s where c is 0). When s is not
+#      finite and every sample is: the same with each term (w_j * f_j) * 0.25, S4, and the panel's
+#      value is (half * S4) * 4; otherwise S = s (the IEEE sum's infinity or NaN).
+#   6. The panel's value half * S is added to the total (T, C) in panel order, with the same
+#      compensation, T from panel 0's value.
+#   7. The result is r = T + C (T where T is not finite or C is 0), times 2^-p: doubled for p = -1; for p =
+#      600 the exact pair r + (C - (r - T)) rounded once at 2^-600 (_calc_round_pair), or r times
+#      2^-600 where r is 0, subnormal or not finite. A NaN r is first made the first NaN sample in
+#      call order, quieted, or, where no sample is NaN (infinities that cancelled), 0x7FF8000000000000:
+#      the same bits on every target, where the default NaN's sign differs between x86 and aarch64.
+# The compensated sums keep the rule's own rounding near one ulp of its value however many panels
+# there are; what is left is the samples' error and the rule's.
+# ⚠ A product w_j f_j or a panel's value below DBL_MIN is rounded on the subnormal grid, so a
+# result made of such terms carries an absolute error of about 2^-1075 for each of them.
+#must_use
+public fn calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out) {
+    if (panels < 1 || f == 0 || out == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (points != 5 && points != 16) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (f64_eq(f64_sub(b, a), 0) == 1) {
+        store64(out, 0);
+        return Ok(0);
+    }
+    var xi: i64[16];
+    var wi: i64[16];
+    if (points == 5) {
+        store64(&xi, _CALC_G5_N0);
+        store64(&xi + 8, _CALC_G5_N1);
+        store64(&xi + 16, 0);
+        store64(&xi + 24, _CALC_G5_N3);
+        store64(&xi + 32, _CALC_G5_N4);
+        store64(&wi, _CALC_G5_W0);
+        store64(&wi + 8, _CALC_G5_W1);
+        store64(&wi + 16, _CALC_G5_W2);
+        store64(&wi + 24, _CALC_G5_W3);
+        store64(&wi + 32, _CALC_G5_W4);
+    } else {
+        store64(&xi + 56, _CALC_GL16_X0 ^ _CALC_GL_SIGN);
+        store64(&xi + 64, _CALC_GL16_X0);
+        store64(&wi + 56, _CALC_GL16_W0);
+        store64(&wi + 64, _CALC_GL16_W0);
+        store64(&xi + 48, _CALC_GL16_X1 ^ _CALC_GL_SIGN);
+        store64(&xi + 72, _CALC_GL16_X1);
+        store64(&wi + 48, _CALC_GL16_W1);
+        store64(&wi + 72, _CALC_GL16_W1);
+        store64(&xi + 40, _CALC_GL16_X2 ^ _CALC_GL_SIGN);
+        store64(&xi + 80, _CALC_GL16_X2);
+        store64(&wi + 40, _CALC_GL16_W2);
+        store64(&wi + 80, _CALC_GL16_W2);
+        store64(&xi + 32, _CALC_GL16_X3 ^ _CALC_GL_SIGN);
+        store64(&xi + 88, _CALC_GL16_X3);
+        store64(&wi + 32, _CALC_GL16_W3);
+        store64(&wi + 88, _CALC_GL16_W3);
+        store64(&xi + 24, _CALC_GL16_X4 ^ _CALC_GL_SIGN);
+        store64(&xi + 96, _CALC_GL16_X4);
+        store64(&wi + 24, _CALC_GL16_W4);
+        store64(&wi + 96, _CALC_GL16_W4);
+        store64(&xi + 16, _CALC_GL16_X5 ^ _CALC_GL_SIGN);
+        store64(&xi + 104, _CALC_GL16_X5);
+        store64(&wi + 16, _CALC_GL16_W5);
+        store64(&wi + 104, _CALC_GL16_W5);
+        store64(&xi + 8, _CALC_GL16_X6 ^ _CALC_GL_SIGN);
+        store64(&xi + 112, _CALC_GL16_X6);
+        store64(&wi + 8, _CALC_GL16_W6);
+        store64(&wi + 112, _CALC_GL16_W6);
+        store64(&xi + 0, _CALC_GL16_X7 ^ _CALC_GL_SIGN);
+        store64(&xi + 120, _CALC_GL16_X7);
+        store64(&wi + 0, _CALC_GL16_W7);
+        store64(&wi + 120, _CALC_GL16_W7);
+    }
+    var np = f64_from(panels);
+    var p = _calc_frame(a, b, f64_mul(f64_div(f64_sub(b, a), np), F64_HALF), 0);
+    var ta = a;
+    var tb = b;
+    if (p != 0) {
+        ta = _calc_to_frame(a, p);
+        tb = _calc_to_frame(b, p);
+    }
+    var hw = f64_div(f64_sub(tb, ta), np);
+    var fs: i64[16];
+    var nan0 = 0;       # the first NaN sample, for a NaN result's bits
+    var tot: i64[2];
+    store64(&tot, 0);
+    store64(&tot + 8, 0);
+    var lo = ta;
+    for (var k = 0; k < panels; k = k + 1) {
+        var hi = tb;
+        if (k + 1 < panels) { hi = f64_add(ta, f64_mul(f64_from(k + 1), hw)); }
+        var half = f64_mul(f64_sub(hi, lo), F64_HALF);
+        var mid = f64_add(lo, half);
+        var bad = 0;    # 1 once a sample is NaN or infinite
+        for (var j = 0; j < points; j = j + 1) {
+            var x = f64_add(mid, f64_mul(half, load64(&xi + j * 8)));
+            if (p != 0) { x = _calc_from_frame(x, p); }
+            var v = fncall2(f, ctx, x);
+            store64(&fs + j * 8, v);
+            if ((v & 0x7FF0_0000_0000_0000) == 0x7FF0_0000_0000_0000) {
+                bad = 1;
+                if (nan0 == 0 && (v << 12) != 0) { nan0 = v | _CALC_GL_QUIET; }
+            }
+        }
+        var s = _calc_gl_wsum(&fs, &wi, points, F64_ONE);
+        var pv = f64_mul(half, s);
+        if (bad == 0 && f64_lt(f64_abs(s), F64_POS_INF) == 0) {
+            pv = f64_mul(f64_mul(half, _calc_gl_wsum(&fs, &wi, points, 0x3FD0000000000000)), _CALC_F64_FOUR);
+        }
+        if (k == 0) { store64(&tot, pv); } else { _calc_gl_add(&tot, pv); }
+        lo = hi;
+    }
+    var r = _calc_gl_total(&tot);
+    if (f64_eq(r, r) == 0) {
+        # one NaN's bits on every target: an infinity cancelled is the default NaN, whose sign bit
+        # differs between x86 (set) and aarch64 (clear)
+        r = _CALC_GL_QNAN;
+        if (nan0 != 0) { r = nan0; }
+    }
+    if (p == 0 - 1) { r = f64_mul(r, F64_TWO); }
+    if (p == 600) {
+        # a normal finite pair rounds once at 2^-600; a zero, a subnormal (under 2^-1622 out of the
+        # frame, so +-0) or a non-finite r is r times 2^-600
+        var er = (r >> 52) & 0x7FF;
+        if (er != 0 && er != 0x7FF) {
+            r = _calc_round_pair(r, f64_sub(load64(&tot + 8), f64_sub(r, load64(&tot))), 0 - 600);
+        } else {
+            r = f64_mul(r, _CALC_F64_2_POW_M600);
+        }
+    }
+    store64(out, r);
+    return Ok(0);
+}
+
+# ================================================================
 # 2. INTERPOLATION
 # ================================================================
 

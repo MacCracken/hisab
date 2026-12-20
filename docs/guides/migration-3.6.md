@@ -59,4 +59,9 @@ it takes this tag. None calls a renamed colour function. garjan (2 calls) and na
 - `num_rk4_steps(f, ctx, t0, y0, t_end, n)`: n steps of RK4 with a compensated sum; f is called as `f(ctx, t, y)`. Bind both
   halves of its Result: `var t, y = num_rk4_steps(...)`. ⚠ If you are porting from hisab 1.4.0's `rk4`, its digits move, and the
   new ones are the right ones: 1.4.0 added its correction again at every step.
+- `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`: the composite rule hisab 1.4.0 had as
+  `integral_gauss_legendre(f, a, b, panels)`, now with a context word and 5 or 16 points. Its digits are not 1.4.0's: the
+  sums are compensated and the order of operations is documented in its comment.
+- `orient2d_sign(ax, ay, bx, by, cx, cy)`: the exact orientation, `Ok(-1 | 0 | +1)`, safe on several threads. Bind both
+  halves; a non-finite coordinate is `Err(HSB_ERR_INVALID_INPUT)`.
 - `hisab_bits(b)`: the double whose bit pattern is b, for a small pattern meant as one.

@@ -31,19 +31,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16602** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2311, edge_cases 2040, abuse 2759.
+- Suite **16624** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2333, edge_cases 2040, abuse 2759.
 - Constant gate **571/571** (41 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
 - Public surface **729** declarations (887 gate probes; all 1692 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **511** benchmarks.
+- **517** benchmarks.
 - **36** modules in `[lib]` (35 math modules and `heap.cyr`, the allocation scope), plus the
   `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 80,595 lines, 4,236,092 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (697 of 697); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (699 of 699); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -127,47 +127,37 @@ before believing a row in either direction, including a row that says something 
 The maintainer's scope, 2026-12-20: hisab-mimamsa's port gate (H1 to H5 of §5 of its port plan), and every open file in
 `issues/`, those other repositories filed on that day included. It takes the number because it breaks the API. Rows leave
 here as they land: H1 (the pin), H2 (a build with no warnings), H3 (the correctly rounded tier), H4 (the complex `_into`
-forms), H5 (`num_rk4_steps`) and ranga's colour names have.
+forms), H5 (`num_rk4_steps`), brahmanda's Gauss-Legendre rule, raasta's orientation sign and ranga's colour names
+have.
 
 **Who waits for this release.** Three ports begin on a tag, not on a commit:
 
 | port | what it needs | the rows |
 |---|---|---|
 | hisab-mimamsa | all of H1 to H5 before its M0 | none left: it waits for the tag |
-| brahmanda | the quadrature rule before its M0, checked by its own plan's §5 step 0 | Gauss-Legendre |
-| raasta | the f32 vectors before M1, the orientation sign before M4 | f32 vectors, orientation |
+| brahmanda | the quadrature rule before its M0, checked by its own plan's §5 step 0 | none left: it waits for the tag |
+| raasta | the f32 vectors before M1, the orientation sign before M4 | f32 vectors |
 
 pramana and sharira carry transcriptions and convert when they can. tara waits for ushma and kimiya to move their pins.
 
 **The rows, in the order they are worked:**
 
-1. **Composite Gauss-Legendre with a context word** (API; brahmanda),
-   [`issues/2026-12-20-no-composite-gauss-legendre-with-a-context.md`](issues/2026-12-20-no-composite-gauss-legendre-with-a-context.md):
-   16 points at least, and 5 for 1.4.0's rule; correctly rounded nodes and weights; no allocation on any path; an integrand
-   may call the rule again; the same bits on three targets; `calc.cyr`'s edges. **The order of operations is part of the
-   contract**: brahmanda checks it bit for bit against a model of its own. `calc_integral_gauss5` stays.
-2. **The exact 2D orientation sign, public** (API; raasta),
-   [`issues/2026-12-20-exact-orientation-sign-is-private.md`](issues/2026-12-20-exact-orientation-sign-is-private.md):
-   `_col_orient2d_sign` is right and private. Its scratch is two process globals, so a public call would keep pointers into a
-   caller's allocation scope, answer 0 ("collinear") for a refused allocation, and race between threads. The scratch goes
-   down as a parameter, on the caller's stack; a non-finite coordinate gets a stated answer. It is the first function with a
-   threaded consumer (`K005`).
-3. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately),
+1. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately),
    [`issues/2026-12-02-no-f32-value-type-vector-tier.md`](issues/2026-12-02-no-f32-value-type-vector-tier.md): packed
    records by pointer, results through out-pointers that may alias an input, no allocation. raasta needs `Vec2` first
    and each operation evaluated in f64 and rounded once; sharira needs glam 0.29.3's scalar order, quaternions and `Mat4`.
    Both are owed, under different names: the plain names carry the accurate value, as accuracy is the reference here.
    ⚠ A fn returning `: f32` needs cyrius 6.7.23 (6.7.22 refuses it), so this row raises the floor by one release.
    [measured: scratch f32r.cyr from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
-4. **`eigen_symmetric` with a tolerance, a sweep budget and caller scratch** (API; pramana L6),
+2. **`eigen_symmetric` with a tolerance, a sweep budget and caller scratch** (API; pramana L6),
    [`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`](issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md):
    it reports whether it converged and leaves nothing on the heap, and the order of the pairs is documented.
-5. **Polynomial least squares** (API; pramana L5),
+3. **Polynomial least squares** (API; pramana L5),
    [`issues/2026-11-15-no-polynomial-least-squares.md`](issues/2026-11-15-no-polynomial-least-squares.md): coefficients lowest
    degree first, into caller storage, by a documented method. A better-conditioned one than 1.4.0's is the more useful,
    and pramana re-bounds its rows.
 
-If the release has to go out early, rows 1 to 3 are ports' gates and 4 and 5 are not.
+If the release has to go out early, row 1 is a port's gate and 2 and 3 are not.
 
 ### **[unnumbered, after 3.6.0]** — SVD relative accuracy
 

@@ -124,6 +124,24 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   [measured: scratch ab3 runs of tests/hisab.bcyr, five interleaved rounds on one core at load 1.6 to 7.8, 2026-12-20]
 - **Short direct transforms are 2.3 to 3.1 times faster** than in the second part: `num_dst` of 14 values 5.7 → 1.8 µs, `num_dct` of
   12 4.2 → 1.8. [measured: scratch p3/dst.cyr, fastest of 15,000 calls, load 5.6, 2026-12-20]
+- **Parts 4 and 5 are neutral over the rows they share with Part 3**: geometric mean 0.9994 over 505 rows, median 1.000. Both trees
+  under 6.7.24, five interleaved rounds on one core, every run started on an idle machine (load 0.4 to 0.9).
+  [measured: scratch ab/run.sh and cmp.py, d4ebb24 against 8773a25, 2026-12-20]
+  - **The `_into` forms**, on the allocating forms' operands: `cx_mul_into` 9.9 ns against `cx_mul`'s 16.9, `cx_div_into` 13.6
+    against 20.2, `cx_scale_into` 5.4 against 11.9.
+  - **`cx_mul` and `cx_div` cost about a nanosecond for their one implementation, or seem to**: `cx_mul` 15.9 → 16.9 ns (+6%),
+    `cx_div` 19.6 → 20.2 (+3%), its zero-numerator, self and real-quotient rows +6%, its pole 22.0 → 23.9 (+9%); its
+    extended-exponent rows got 3 to 5% faster and the rescue did not move. Rows neither part touched moved as far
+    (`spatial_hash_radius_scan_200` +18%, `kdtree_build_octave_512` +9%, `sequential_impulse_16x4_subnormal_cone` −8%), so at
+    this size the extra call cannot be told from the code's new layout.
+  - **`num_rk4_steps` costs 2.2 times a plain loop**: 100 steps of y' = y²/8 in 6.44 µs, where 100 calls of `num_rk4` take 2.97.
+    That is the compensated sum, h / 6's remainder and the time unit, the accurate form taken as the rule here.
+  - **`calc_integral_gauss_legendre`** on 1/(1 + x²) over [0, 1] in 8 panels: 1.74 µs at 16 points (128 samples), 0.70 µs at 5
+    (40).
+  - **`orient2d_sign`**: 17.7 ns where the filter decides, 359 ns in the expansion, 30.9 µs in the integers. The builders'
+    predicate on the expansion's triple takes 344 ns, so the scratch on the stack costs about 4% there.
+  - **The builders after the exact tier's split**: `convex_hull_2d_2k` 1.21 → 1.15 ms (−5%), `triangulate_comb_600` 1.69 → 1.74
+    ms (+3%), `triangulate_600gon` and both Delaunay rows within their spread.
 
 ### Closed upstream
 - ganita's absolute Jacobi stop and its QR overflow near DBL_MAX, both filed from hisab's 3.4.0 audit: the repros exit

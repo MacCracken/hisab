@@ -2039,6 +2039,16 @@ fn _vv_kval(k) {
 # at info[0] and the f32 bits below and above it at info[1] and info[2]: T rounds to the one below for
 # T < m, above for T > m, and to the even one for T = m (_vv_settle).
 fn _vv_fast32(v, bound, info) {
+    # The common case in one integer test: v in f32's normal range below 2^127 (an exponent field of 897 to 1149),
+    # where an f32 midpoint is exactly a value whose 29 bits below f32's last place are 2^28. Further than 16 f64
+    # ulps from that pattern, with the bound under 16 of them, no midpoint is within the bound (3.6.0 part 6a-2).
+    # [measured: scratch p6/oracle32.py, 70,000 rows, 0 wrong and every bit unchanged; the suite's hash]
+    var ef = (v >> 52) & 0x7FF;
+    if (ef >= 897 && ef <= 1149) {
+        var low = (v & 0x1FFFFFFF) - 0x10000000;
+        if (low < 0) { low = 0 - low; }
+        if (low > 16 && bound < ((ef - 48) << 52)) { return f32_from(v); }
+    }
     var r = f32_from(v);
     var k = _vv_key(r);
     var x = _vv_kval(k);
@@ -2655,6 +2665,1089 @@ public fn hvec3f_truncate(out, a) {
     var y = load32(a + 4);
     store32(out, x);
     store32(out + 4, y);
+    return out;
+}
+
+# ================================================================
+# f64 records: HVec2d, HVec3d (3.6.0 part 6a-2)
+# ================================================================
+# The same contract at f64: each result the double nearest the exact value of its formula, ties to even,
+# subnormal results and overflow to infinity included. Two paths:
+#   - every component 0 or of magnitude in [2^-400, 2^400) (the window): the formula in double-double, Dekker's
+#     products and Knuth's sums exact there, with an error bound of 2^-93 to 2^-95 of its terms' magnitudes,
+#     several orders past the analysis (about 9 2^-106 for a three-term dot); the double nearest that value is
+#     the answer where no midpoint lies within the bound;
+#   - otherwise, and near a midpoint: integers. Every finite double is an integer times 2^-1076, so a dot, a
+#     square sum, a midpoint's square and a^2 - m^2 X are integers at a known scale, computed exactly in 30-bit
+#     limbs (collision_mesh.cyr's representation; that one is private to its file). A polynomial result is
+#     rounded straight from its integer; a root or a quotient starts from a candidate and moves one double at a
+#     time while an exact comparison with the midpoint beside it says it is not the nearest. The limbs live in
+#     the exact path's own stack frame, so the module keeps no state and is safe on several threads at once.
+
+public struct HVec2d { x: f64; y: f64; }
+public struct HVec3d { x: f64; y: f64; z: f64; }
+
+enum _VdConst {
+    _VD_QUIET64 = 0x0008_0000_0000_0000;   # the f64 quiet bit: a mask
+    _VD_FRAC = 0x000F_FFFF_FFFF_FFFF;      # the f64 fraction field: a mask
+    _VD_ABS64 = 0x7FFF_FFFF_FFFF_FFFF;     # the f64 magnitude: a mask
+    _VD_B95 = 0x3A00_0000_0000_0000;       # 2^-95
+    _VD_B94 = 0x3A10_0000_0000_0000;       # 2^-94
+    _VD_B93 = 0x3A20_0000_0000_0000;       # 2^-93
+    _VD_2P1000 = 0x7E70_0000_0000_0000;    # 2^1000
+    _VD_2M1000 = 0x0170_0000_0000_0000;    # 2^-1000
+}
+
+enum _VdBi {
+    _VD_BI_MASK = 1073741823;    # 2^30 - 1
+    # [measured: tests/modules_d.tcyr, group "3.6.0: HVec2d and HVec3d"]
+    _VD_BI_SLOT = 2416;          # (2 + 300 limbs) * 8 bytes: a degree-4 value at 2^-1076 per factor fits 9,000 bits
+    _VD_E0N = 1076;              # every value is an integer times 2^-1076 (a midpoint of subnormals included)
+}
+
+# Internal: 1 when the f64 bits x are a NaN.
+fn _vd_isnan(x) {
+    if ((x & _VD_ABS64) > _VV_INF64) { return 1; }
+    return 0;
+}
+
+# Internal: 1 when x is 0 or |x| is in [2^-400, 2^400): an exponent field of 623 to 1422.
+fn _vd_inwin(x) {
+    if ((x << 1) == 0) { return 1; }
+    var e = (x >> 52) & 0x7FF;
+    if (e >= 623 && e <= 1422) { return 1; }
+    return 0;
+}
+
+# Internal: 1 when the n f64 components at p are all finite (and, with w = 1, all in the window).
+fn _vd_ok(p, n, w) {
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load64(p + i * 8);
+        if ((x & _VV_INF64) == _VV_INF64) { return 0; }
+        if (w == 1 && _vd_inwin(x) == 0) { return 0; }
+    }
+    return 1;
+}
+
+# Internal: the NaN an f64 result takes: the first NaN among the n components at p, then the m at q, quieted;
+# 0x7FF8000000000000 where there is none.
+fn _vd_nan(p, n, q, m) {
+    for (var i = 0; i < n; i = i + 1) {
+        var b = load64(p + i * 8);
+        if (_vd_isnan(b) == 1) { return b | _VD_QUIET64; }
+    }
+    for (var j = 0; j < m; j = j + 1) {
+        var c = load64(q + j * 8);
+        if (_vd_isnan(c) == 1) { return c | _VD_QUIET64; }
+    }
+    return _VV_QNAN64;
+}
+
+# Internal: one IEEE f64 operation's result v on operands a and b, its NaN by the rule.
+fn _vd_op(v, a, b) {
+    if (_vd_isnan(v) == 0) { return v; }
+    if (_vd_isnan(a) == 1) { return a | _VD_QUIET64; }
+    if (_vd_isnan(b) == 1) { return b | _VD_QUIET64; }
+    return _VV_QNAN64;
+}
+
+# Internal: an f64 return value from its bits.
+fn _vd_ret(b): f64 {
+    var r: f64 = b;
+    return r;
+}
+
+# Internal: the exponent e of a finite x != 0, 2^e <= |x| < 2^(e + 1), subnormals included.
+fn _vd_expof(x) {
+    var be = (x >> 52) & 0x7FF;
+    if (be != 0) { return be - 1023; }
+    return (((f64_mul(x & _VD_ABS64, 0x43F0_0000_0000_0000) >> 52) & 0x7FF) - 1023) - 64;   # x 2^64
+}
+
+# Internal: m 2^k for a candidate (each scaling by 2^+-1000 exact until the last).
+fn _vd_ldexp(m, k) {
+    var x = m;
+    var kk = k;
+    while (kk > 1000) {
+        x = f64_mul(x, _VD_2P1000);
+        kk = kk - 1000;
+    }
+    while (kk < 0 - 1000) {
+        x = f64_mul(x, _VD_2M1000);
+        kk = kk + 1000;
+    }
+    return f64_mul(x, (kk + 1023) << 52);
+}
+
+# ---------------------------------------------------------------
+# Integers in 30-bit limbs. A slot: sign (-1, 0, +1), limb count, then limbs, least significant first.
+# ---------------------------------------------------------------
+
+# Internal: slot r = (neg ? -1 : 1) k 2^q, k an integer below 2^56 and q >= -1076, as an integer at 2^-1076.
+fn _vd_bi_setk(r, k, q, neg) {
+    if (k == 0) {
+        store64(r, 0);
+        store64(r + 8, 0);
+        return 0;
+    }
+    var sh = q + _VD_E0N;
+    var qq = sh / 30;
+    var rb = sh - qq * 30;
+    for (var i = 0; i < qq; i = i + 1) { store64(r + 16 + i * 8, 0); }
+    store64(r + 16 + qq * 8, (k << rb) & _VD_BI_MASK);
+    store64(r + 24 + qq * 8, (k >> (30 - rb)) & _VD_BI_MASK);
+    store64(r + 32 + qq * 8, (k >> (60 - rb)) & _VD_BI_MASK);
+    var len = qq + 3;
+    while (load64(r + 8 + len * 8) == 0) { len = len - 1; }
+    store64(r + 8, len);
+    if (neg != 0) { store64(r, 0 - 1); } else { store64(r, 1); }
+    return 0;
+}
+
+# Internal: slot r = the finite double x.
+fn _vd_bi_set(r, x) {
+    var be = (x >> 52) & 0x7FF;
+    var k = x & _VD_FRAC;
+    var q = 0 - 1074;
+    if (be > 0) {
+        k = k | 0x0010_0000_0000_0000;
+        q = be - 1075;
+    }
+    return _vd_bi_setk(r, k, q, (x >> 63) & 1);
+}
+
+# Internal: -1 / 0 / +1 comparing |a| with |b|.
+fn _vd_bi_cmpmag(a, b) {
+    var la = load64(a + 8);
+    var lb = load64(b + 8);
+    if (la > lb) { return 1; }
+    if (la < lb) { return 0 - 1; }
+    var i = la - 1;
+    while (i >= 0) {
+        var va = load64(a + 16 + i * 8);
+        var vb = load64(b + 16 + i * 8);
+        if (va > vb) { return 1; }
+        if (va < vb) { return 0 - 1; }
+        i = i - 1;
+    }
+    return 0;
+}
+
+# Internal: |r| = |a| + |b| (r may be a or b).
+fn _vd_bi_addmag(r, a, b) {
+    var la = load64(a + 8);
+    var lb = load64(b + 8);
+    var n = la;
+    if (lb > n) { n = lb; }
+    var carry = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var s = carry;
+        if (i < la) { s = s + load64(a + 16 + i * 8); }
+        if (i < lb) { s = s + load64(b + 16 + i * 8); }
+        store64(r + 16 + i * 8, s & _VD_BI_MASK);
+        carry = s >> 30;
+    }
+    if (carry != 0) {
+        store64(r + 16 + n * 8, carry);
+        n = n + 1;
+    }
+    store64(r + 8, n);
+    return 0;
+}
+
+# Internal: |r| = |a| - |b| for |a| > |b| (r may be a or b).
+fn _vd_bi_submag(r, a, b) {
+    var la = load64(a + 8);
+    var lb = load64(b + 8);
+    var borrow = 0;
+    for (var i = 0; i < la; i = i + 1) {
+        var s = load64(a + 16 + i * 8) - borrow;
+        if (i < lb) { s = s - load64(b + 16 + i * 8); }
+        borrow = 0;
+        if (s < 0) {
+            s = s + 1073741824;
+            borrow = 1;
+        }
+        store64(r + 16 + i * 8, s);
+    }
+    var n = la;
+    while (n > 0 && load64(r + 8 + n * 8) == 0) { n = n - 1; }
+    store64(r + 8, n);
+    return 0;
+}
+
+# Internal: r = a + sb b, sb = +1 or -1 (r may be a or b).
+fn _vd_bi_add(r, a, b, sb) {
+    var sa = load64(a);
+    var sbv = load64(b) * sb;
+    if (sbv == 0) {
+        if (r != a) {
+            var la = load64(a + 8);
+            for (var i = 0; i < la; i = i + 1) { store64(r + 16 + i * 8, load64(a + 16 + i * 8)); }
+            store64(r + 8, la);
+        }
+        store64(r, sa);
+        return 0;
+    }
+    if (sa == 0) {
+        if (r != b) {
+            var lb = load64(b + 8);
+            for (var i = 0; i < lb; i = i + 1) { store64(r + 16 + i * 8, load64(b + 16 + i * 8)); }
+            store64(r + 8, lb);
+        }
+        store64(r, sbv);
+        return 0;
+    }
+    if (sa == sbv) {
+        _vd_bi_addmag(r, a, b);
+        store64(r, sa);
+        return 0;
+    }
+    var c = _vd_bi_cmpmag(a, b);
+    if (c == 0) {
+        store64(r, 0);
+        store64(r + 8, 0);
+        return 0;
+    }
+    if (c > 0) {
+        _vd_bi_submag(r, a, b);
+        store64(r, sa);
+        return 0;
+    }
+    _vd_bi_submag(r, b, a);
+    store64(r, sbv);
+    return 0;
+}
+
+# Internal: r = a b (r is neither a nor b).
+fn _vd_bi_mul(r, a, b) {
+    var sa = load64(a);
+    var sb = load64(b);
+    if (sa * sb == 0) {
+        store64(r, 0);
+        store64(r + 8, 0);
+        return 0;
+    }
+    var la = load64(a + 8);
+    var lb = load64(b + 8);
+    var n = la + lb;
+    for (var k = 0; k < n; k = k + 1) { store64(r + 16 + k * 8, 0); }
+    for (var i = 0; i < la; i = i + 1) {
+        var ai = load64(a + 16 + i * 8);
+        var carry = 0;
+        for (var j = 0; j < lb; j = j + 1) {
+            var p = r + 16 + (i + j) * 8;
+            var t = load64(p) + ai * load64(b + 16 + j * 8) + carry;
+            store64(p, t & _VD_BI_MASK);
+            carry = t >> 30;
+        }
+        store64(r + 16 + (i + lb) * 8, carry);
+    }
+    while (n > 0 && load64(r + 8 + n * 8) == 0) { n = n - 1; }
+    store64(r + 8, n);
+    store64(r, sa * sb);
+    return 0;
+}
+
+# Internal: the number of bits of |t|.
+fn _vd_bi_bitlen(t) {
+    var len = load64(t + 8);
+    if (len == 0) { return 0; }
+    var top = load64(t + 8 + len * 8);
+    var b = 0;
+    while (top > 0) {
+        b = b + 1;
+        top = top >> 1;
+    }
+    return 30 * (len - 1) + b;
+}
+
+# Internal: bit i of |t|.
+fn _vd_bi_bit(t, i) {
+    var li = i / 30;
+    if (i < 0 || li >= load64(t + 8)) { return 0; }
+    return (load64(t + 16 + li * 8) >> (i - li * 30)) & 1;
+}
+
+# Internal: the n bits of |t| from bit lo up, as an integer (n <= 56).
+fn _vd_bi_get(t, lo, n) {
+    var v = 0;
+    for (var j = n - 1; j >= 0; j = j - 1) { v = (v << 1) | _vd_bi_bit(t, lo + j); }
+    return v;
+}
+
+# Internal: 1 when any bit of |t| below bit i is set.
+fn _vd_bi_anybelow(t, i) {
+    if (i <= 0) { return 0; }
+    var li = i / 30;
+    var len = load64(t + 8);
+    for (var k = 0; k < li && k < len; k = k + 1) { if (load64(t + 16 + k * 8) != 0) { return 1; } }
+    if (li < len) {
+        var part = load64(t + 16 + li * 8) & ((1 << (i - li * 30)) - 1);
+        if (part != 0) { return 1; }
+    }
+    return 0;
+}
+
+# Internal: the double nearest t 2^sc, ties to even, subnormals and overflow included; +0 for t = 0.
+fn _vd_bi_round(t, sc) {
+    var sg = load64(t);
+    if (sg == 0) { return 0; }
+    var sbit = 0;
+    if (sg < 0) { sbit = _VV_SIGN64; }
+    var nb = _vd_bi_bitlen(t);
+    var e = sc + nb - 1;
+    if (e > 1023) { return sbit | _VV_INF64; }
+    var p = 53;
+    if (e < 0 - 1022) { p = e + 1075; }
+    if (p < 0) { return sbit; }
+    if (p == 0) {
+        # the value is in [2^-1075, 2^-1074): above the midpoint it rounds to 2^-1074, on it to the even 0
+        if (_vd_bi_anybelow(t, nb - 1) == 1) { return sbit | 1; }
+        return sbit;
+    }
+    var cut = nb - p;
+    var k = _vd_bi_get(t, cut, p);
+    if (_vd_bi_bit(t, cut - 1) == 1) {
+        if (_vd_bi_anybelow(t, cut - 1) == 1 || (k & 1) == 1) { k = k + 1; }
+    }
+    if (p < 53) { return sbit | k; }   # k 2^-1074; k = 2^52 is DBL_MIN's own bits
+    if (k == 0x0020_0000_0000_0000) {   # the carry out of the significand: a mask, not a value
+        k = 0x0010_0000_0000_0000;      # the hidden bit: a mask, not a value
+        e = e + 1;
+    }
+    if (e > 1023) { return sbit | _VV_INF64; }
+    return sbit | ((e + 1023) << 52) | (k & _VD_FRAC);
+}
+
+# Internal: an approximation of t 2^sc (t > 0) as o[0] in [1, 2) times 2^o[1].
+fn _vd_bi_approx(t, sc, o) {
+    var nb = _vd_bi_bitlen(t);
+    var n = nb;
+    if (n > 54) { n = 54; }
+    var k = _vd_bi_get(t, nb - n, n);
+    store64(o, _vd_ldexp(f64_from(k), 1 - n));
+    store64(o + 8, sc + nb - 1);
+    return 0;
+}
+
+# Internal: the midpoint beside the non-negative double r (bits) as k 2^q into o: above r (up = 1), or below it.
+# Below a normal power of two the spacing halves; +Inf's lower midpoint is FLT_MAX's upper one, where IEEE overflows.
+fn _vd_mid(r, up, o) {
+    var rr = r;
+    var u = up;
+    if (rr == _VV_INF64) {
+        rr = 0x7FEF_FFFF_FFFF_FFFF;    # DBL_MAX = 1.7976931348623157e308
+        u = 1;
+    }
+    var be = (rr >> 52) & 0x7FF;
+    var k = rr & _VD_FRAC;
+    var q = 0 - 1074;
+    if (be > 0) {
+        k = k | 0x0010_0000_0000_0000;
+        q = be - 1075;
+    }
+    if (u == 1) {
+        store64(o, 2 * k + 1);
+        store64(o + 8, q - 1);
+    } else {
+        if (be > 1 && (rr & _VD_FRAC) == 0) {
+            store64(o, 4 * k - 1);
+            store64(o + 8, q - 2);
+        } else {
+            store64(o, 2 * k - 1);
+            store64(o + 8, q - 1);
+        }
+    }
+    return 0;
+}
+
+# Internal: slot x = sum_i (a_i - b_i)^2 (b = 0: sum_i a_i^2), exactly; t1, t2 scratch slots.
+fn _vd_bi_sumsq(x, a, b, n, t1, t2) {
+    store64(x, 0);
+    store64(x + 8, 0);
+    for (var i = 0; i < n; i = i + 1) {
+        _vd_bi_set(t1, load64(a + i * 8));
+        if (b != 0) {
+            _vd_bi_set(t2, load64(b + i * 8));
+            _vd_bi_add(t1, t1, t2, 0 - 1);
+        }
+        _vd_bi_mul(t2, t1, t1);
+        _vd_bi_add(x, x, t2, 1);
+    }
+    return x;
+}
+
+# Internal: the double nearest sum_j sg_j xs_j ys_j for k pairs of finite doubles (sg_j +1 or -1), exactly.
+fn _vd_poly_exact(xs, ys, sg, k) {
+    var sl: u8[9664];
+    var acc = &sl;
+    var t1 = acc + _VD_BI_SLOT;
+    var t2 = t1 + _VD_BI_SLOT;
+    var p = t2 + _VD_BI_SLOT;
+    store64(acc, 0);
+    store64(acc + 8, 0);
+    for (var j = 0; j < k; j = j + 1) {
+        _vd_bi_set(t1, load64(xs + j * 8));
+        _vd_bi_set(t2, load64(ys + j * 8));
+        _vd_bi_mul(p, t1, t2);
+        _vd_bi_add(acc, acc, p, load64(sg + j * 8));
+    }
+    return _vd_bi_round(acc, 0 - 2 * _VD_E0N);
+}
+
+# Internal: the double nearest sum_i (a_i - b_i)^2, exactly.
+fn _vd_sumsq_exact(a, b, n) {
+    var sl: u8[7248];
+    var x = &sl;
+    _vd_bi_sumsq(x, a, b, n, x + _VD_BI_SLOT, x + 2 * _VD_BI_SLOT);
+    return _vd_bi_round(x, 0 - 2 * _VD_E0N);
+}
+
+# Internal: the root (kind 0: sqrt(X) vs m, by the sign of X - m^2) or quotient (kind 1: |c| / sqrt(X) vs m, by
+# the sign of c^2 - m^2 X) against the midpoint k 2^q, with slots x (X), cu (c^2 times 2^2152, degree 4), and
+# scratch m, m2, p, t. +1 where the value is above the midpoint.
+fn _vd_cmp(kind, x, cu, k, q, m, m2, p, t) {
+    _vd_bi_setk(m, k, q, 0);
+    _vd_bi_mul(m2, m, m);
+    if (kind == 0) {
+        _vd_bi_add(t, x, m2, 0 - 1);
+        return load64(t);
+    }
+    _vd_bi_mul(p, m2, x);
+    _vd_bi_add(t, cu, p, 0 - 1);
+    return load64(t);
+}
+
+# Internal: from the candidate r (bits, >= 0; -1 for none), the double nearest sqrt(X) (c = 0: X = sum (a_i - b_i)^2)
+# or |c| / sqrt(X) (X = sum a_i^2, c a component), exactly: r moves one double at a time while the midpoint beside it
+# is on r's wrong side, a tie going to the even one.
+fn _vd_root_exact(a, b, n, c, cand) {
+    var sl: u8[19328];
+    var x = &sl;
+    var cu = x + _VD_BI_SLOT;
+    var m = cu + _VD_BI_SLOT;
+    var m2 = m + _VD_BI_SLOT;
+    var p = m2 + _VD_BI_SLOT;
+    var t = p + _VD_BI_SLOT;
+    var t1 = t + _VD_BI_SLOT;
+    var t2 = t1 + _VD_BI_SLOT;
+    _vd_bi_sumsq(x, a, b, n, t1, t2);
+    if (load64(x) == 0) { return 0; }
+    var kind = 0;
+    if (c != 0) {
+        kind = 1;
+        _vd_bi_set(t1, c & _VD_ABS64);
+        _vd_bi_mul(t2, t1, t1);
+        _vd_bi_setk(t1, 1, 0, 0);                  # 1, that is 2^1076 at the scale
+        _vd_bi_mul(p, t2, t1);
+        _vd_bi_mul(cu, p, t1);
+    }
+    var r = cand;
+    if (r < 0) {
+        var ap: i64[2];
+        _vd_bi_approx(x, 0 - 2 * _VD_E0N, &ap);
+        var mant = load64(&ap);
+        var ex = load64(&ap + 8);
+        if ((ex & 1) != 0) {
+            mant = f64_add(mant, mant);
+            ex = ex - 1;
+        }
+        var root = f64_sqrt(mant);
+        if (kind == 0) {
+            r = _vd_ldexp(root, ex / 2);
+        } else {
+            # |c| brought to [1, 2) by its own exponent first: a subnormal c divided as it is keeps few bits,
+            # and the candidate was then hundreds of doubles away (3.6.0 review, 16 of 200,000 components)
+            # [measured: scratch p62/oracle64.py, 40,000 rows of eight families, before and after]
+            var ec = _vd_expof(c & _VD_ABS64);
+            r = _vd_ldexp(f64_div(_vd_ldexp(c & _VD_ABS64, 0 - ec), root), ec - ex / 2);
+        }
+    }
+    var mk: i64[2];
+    for (var it = 0; it < 64; it = it + 1) {
+        if (r < _VV_INF64) {
+            _vd_mid(r, 1, &mk);
+            var su = _vd_cmp(kind, x, cu, load64(&mk), load64(&mk + 8), m, m2, p, t);
+            if (su > 0 || (su == 0 && (r & 1) == 1)) {
+                r = r + 1;
+                continue;
+            }
+        }
+        if (r > 0) {
+            _vd_mid(r, 0, &mk);
+            var sd = _vd_cmp(kind, x, cu, load64(&mk), load64(&mk + 8), m, m2, p, t);
+            if (sd < 0 || (sd == 0 && (r & 1) == 1)) {
+                r = r - 1;
+                continue;
+            }
+        }
+        it = 64;
+    }
+    return r;
+}
+
+# ---------------------------------------------------------------
+# Double-double, inside the window
+# ---------------------------------------------------------------
+
+# Internal: the double nearest s + c when the exact value lies within `bound` of s + c and no midpoint does: its
+# bits; otherwise -1. info[0] = fl(s + c), a candidate for the exact path either way.
+fn _vd_cert(s, c, bound, info) {
+    var t: i64[2];
+    var r = _vv_2sum(s, c, &t);
+    var d = load64(&t + 8);
+    store64(info, r);
+    var e = (r >> 52) & 0x7FF;
+    if (e < 60 || e == 0x7FF) { return 0 - 1; }
+    var hu = (e - 53) << 52;
+    var hd = hu;
+    if ((r & _VD_FRAC) == 0) { hd = (e - 54) << 52; }
+    # in the magnitude's direction: s + c is |r| + dm
+    var dm = d;
+    if ((r >> 63) != 0) { dm = d ^ _VV_SIGN64; }
+    if (f64_lt(f64_add(dm, bound), hu) == 1 && f64_lt(f64_sub(bound, dm), hd) == 1) { return r; }
+    return 0 - 1;
+}
+
+# Internal: sum_j sg_j xs_j ys_j in double-double (Ogita, Rump and Oishi's Dot2) into o = (s, c, bound).
+fn _vd_dd_dot(xs, ys, sg, k, o) {
+    var t: i64[2];
+    var y0 = load64(ys);
+    if (load64(sg) < 0) { y0 = y0 ^ _VV_SIGN64; }
+    var s = _vv_2prod(load64(xs), y0, &t);
+    var c = load64(&t + 8);
+    var mag = f64_abs(s);
+    for (var j = 1; j < k; j = j + 1) {
+        var yj = load64(ys + j * 8);
+        if (load64(sg + j * 8) < 0) { yj = yj ^ _VV_SIGN64; }
+        var h = _vv_2prod(load64(xs + j * 8), yj, &t);
+        var r = load64(&t + 8);
+        s = _vv_2sum(s, h, &t);
+        c = f64_add(c, f64_add(load64(&t + 8), r));
+        mag = f64_add(mag, f64_abs(h));
+    }
+    store64(o, s);
+    store64(o + 8, c);
+    store64(o + 16, f64_mul(mag, _VD_B95));
+    return 0;
+}
+
+# Internal: sum_i (a_i - b_i)^2 (b = 0: sum a_i^2) in double-double into o = (s, c, bound): each difference exactly
+# as dh + dl, its square dh^2 + 2 dh dl + dl^2 with dh^2 exact.
+fn _vd_dd_sumsq(a, b, n, o) {
+    var t: i64[2];
+    var s = 0;
+    var c = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var dh = load64(a + i * 8);
+        var dl = 0;
+        if (b != 0) {
+            dh = _vv_2sum(dh, load64(b + i * 8) ^ _VV_SIGN64, &t);
+            dl = load64(&t + 8);
+        }
+        var p = _vv_2prod(dh, dh, &t);
+        var pe = load64(&t + 8);
+        s = _vv_2sum(s, p, &t);
+        c = f64_add(c, f64_add(f64_add(load64(&t + 8), pe), f64_add(f64_mul(f64_add(dh, dh), dl), f64_mul(dl, dl))));
+    }
+    store64(o, s);
+    store64(o + 8, c);
+    store64(o + 16, f64_mul(s, _VD_B95));
+    return 0;
+}
+
+# Internal: sqrt of the double-double (s, c) > 0 into o = (r0, corr): one Newton step on the exact r0^2.
+fn _vd_dd_sqrt(s, c, o) {
+    var t: i64[2];
+    var r0 = f64_sqrt(f64_add(s, c));
+    var p = _vv_2prod(r0, r0, &t);
+    var resid = f64_add(f64_sub(f64_sub(s, p), load64(&t + 8)), c);
+    store64(o, r0);
+    store64(o + 8, f64_div(resid, f64_add(r0, r0)));
+    return 0;
+}
+
+# ---------------------------------------------------------------
+# The f64 kernels
+# ---------------------------------------------------------------
+
+# Internal: the double nearest sum_j sg_j xs_j ys_j, k pairs of finite doubles; the plain sum of the products where
+# every one is a zero (so a dot of zeros keeps IEEE's -0).
+fn _vd_poly(xs, ys, sg, k) {
+    var zero = 1;
+    var win = 1;
+    for (var j = 0; j < k; j = j + 1) {
+        var x = load64(xs + j * 8);
+        var y = load64(ys + j * 8);
+        if ((x << 1) != 0 && (y << 1) != 0) { zero = 0; }
+        if (_vd_inwin(x) == 0 || _vd_inwin(y) == 0) { win = 0; }
+    }
+    if (zero == 1) {
+        var v = 0;
+        for (var i = 0; i < k; i = i + 1) {
+            var yi = load64(ys + i * 8);
+            if (load64(sg + i * 8) < 0) { yi = yi ^ _VV_SIGN64; }
+            var pi = f64_mul(load64(xs + i * 8), yi);
+            if (i == 0) { v = pi; } else { v = f64_add(v, pi); }
+        }
+        return v;
+    }
+    if (win == 1) {
+        var dd: i64[3];
+        var info: i64[1];
+        _vd_dd_dot(xs, ys, sg, k, &dd);
+        var r = _vd_cert(load64(&dd), load64(&dd + 8), load64(&dd + 16), &info);
+        if (r != 0 - 1) { return r; }      # f64 bits with the sign set are negative as i64
+    }
+    return _vd_poly_exact(xs, ys, sg, k);
+}
+
+# Internal: the plain f64 value of sum_j sg_j xs_j ys_j, in order: what a non-finite input is judged by.
+fn _vd_poly_plain(xs, ys, sg, k) {
+    var v = 0;
+    for (var i = 0; i < k; i = i + 1) {
+        var yi = load64(ys + i * 8);
+        if (load64(sg + i * 8) < 0) { yi = yi ^ _VV_SIGN64; }
+        var pi = f64_mul(load64(xs + i * 8), yi);
+        if (i == 0) { v = pi; } else { v = f64_add(v, pi); }
+    }
+    return v;
+}
+
+# Internal: dot of the f64 records a, b (n components); NaN by the rule over a then b.
+fn _vd_dot(a, b, n) {
+    var sg: i64[3];
+    for (var i = 0; i < n; i = i + 1) { store64(&sg + i * 8, 1); }
+    if (_vd_ok(a, n, 0) == 0 || _vd_ok(b, n, 0) == 0) {
+        var v = _vd_poly_plain(a, b, &sg, n);
+        if (_vd_isnan(v) == 1) { return _vd_nan(a, n, b, n); }
+        return v;
+    }
+    return _vd_poly(a, b, &sg, n);
+}
+
+# Internal: p q - r s for doubles (a determinant term: perp_dot, a cross component); NaN over a then b (n each).
+fn _vd_det(p, q, r, s, a, b, n) {
+    var xs: i64[2];
+    var ys: i64[2];
+    var sg: i64[2];
+    store64(&xs, p);
+    store64(&xs + 8, r);
+    store64(&ys, q);
+    store64(&ys + 8, s);
+    store64(&sg, 1);
+    store64(&sg + 8, 0 - 1);
+    if (((p | q | r | s) & _VV_INF64) == _VV_INF64 && (_vd_ok(&xs, 2, 0) == 0 || _vd_ok(&ys, 2, 0) == 0)) {
+        var v = _vd_poly_plain(&xs, &ys, &sg, 2);
+        if (_vd_isnan(v) == 1) { return _vd_nan(a, n, b, n); }
+        return v;
+    }
+    return _vd_poly(&xs, &ys, &sg, 2);
+}
+
+# Internal: sum (a_i - b_i)^2 (sq = 1) or its root (sq = 0), b = 0 for a alone; NaN over a then b.
+fn _vd_norm(a, b, n, sq) {
+    var mb = n;
+    if (b == 0) { mb = 0; }
+    if (_vd_ok(a, n, 0) == 0 || (b != 0 && _vd_ok(b, n, 0) == 0)) {
+        var v = 0;
+        for (var i = 0; i < n; i = i + 1) {
+            var d = load64(a + i * 8);
+            if (b != 0) { d = f64_sub(d, load64(b + i * 8)); }
+            if (i == 0) { v = f64_mul(d, d); } else { v = f64_add(v, f64_mul(d, d)); }
+        }
+        if (sq == 0) { v = f64_sqrt(v); }
+        if (_vd_isnan(v) == 1) { return _vd_nan(a, n, b, mb); }
+        return v;
+    }
+    var dd: i64[3];
+    var info: i64[1];
+    var cand = 0 - 1;
+    if (_vd_ok(a, n, 1) == 1 && (b == 0 || _vd_ok(b, n, 1) == 1)) {
+        _vd_dd_sumsq(a, b, n, &dd);
+        var s = load64(&dd);
+        var c = load64(&dd + 8);
+        if (f64_eq(s, 0) == 1) { return 0; }        # every difference is 0: +0
+        if (sq == 1) {
+            var r1 = _vd_cert(s, c, load64(&dd + 16), &info);
+            if (r1 >= 0) { return r1; }
+        } else {
+            var rt: i64[2];
+            _vd_dd_sqrt(s, c, &rt);
+            var r0 = load64(&rt);
+            var r2 = _vd_cert(r0, load64(&rt + 8), f64_mul(r0, _VD_B94), &info);
+            if (r2 >= 0) { return r2; }
+            cand = load64(&info);
+        }
+    }
+    if (sq == 1) { return _vd_sumsq_exact(a, b, n); }
+    return _vd_root_exact(a, b, n, 0, cand);
+}
+
+# Internal: a normalized into out (n components), each the double nearest a_i / |a|; 0 with out untouched where a
+# has a NaN or infinite component or is 0.
+fn _vd_normalize(out, a, n) {
+    if (_vd_ok(a, n, 0) == 0) { return 0; }
+    var allz = 1;
+    for (var i = 0; i < n; i = i + 1) { if ((load64(a + i * 8) << 1) != 0) { allz = 0; } }
+    if (allz == 1) { return 0; }
+    var res: i64[3];
+    var win = _vd_ok(a, n, 1);
+    var lh = 0;
+    var ll = 0;
+    if (win == 1) {
+        var dd: i64[3];
+        var rt: i64[2];
+        _vd_dd_sumsq(a, 0, n, &dd);
+        _vd_dd_sqrt(load64(&dd), load64(&dd + 8), &rt);
+        lh = load64(&rt);
+        ll = load64(&rt + 8);
+    }
+    for (var j = 0; j < n; j = j + 1) {
+        var c = load64(a + j * 8);
+        var r = c;
+        if ((c << 1) != 0) {
+            var cand = 0 - 1;
+            r = 0 - 1;
+            if (win == 1) {
+                # the quotient in double-double: q0 + q1, q1 from c - q0 (lh + ll) with q0 lh exact
+                var t: i64[2];
+                var info: i64[1];
+                var ac = c & _VD_ABS64;
+                var q0 = f64_div(ac, lh);
+                var p = _vv_2prod(q0, lh, &t);
+                var rr = f64_sub(f64_sub(f64_sub(ac, p), load64(&t + 8)), f64_mul(q0, ll));
+                r = _vd_cert(q0, f64_div(rr, lh), f64_mul(q0, _VD_B93), &info);
+                cand = load64(&info);
+            }
+            if (r < 0) { r = _vd_root_exact(a, 0, n, c, cand); }
+            r = r | (c & _VV_SIGN64);
+        }
+        store64(&res + j * 8, r);
+    }
+    for (var k = 0; k < n; k = k + 1) { store64(out + k * 8, load64(&res + k * 8)); }
+    return out;
+}
+
+# Internal: out = a op b component-wise (op 0 add, 1 sub, 2 mul), each one IEEE operation; returns out.
+fn _vd_cw(out, a, b, n, op) {
+    var r: i64[3];
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load64(a + i * 8);
+        var y = load64(b + i * 8);
+        var v = f64_add(x, y);
+        if (op == 1) { v = f64_sub(x, y); }
+        if (op == 2) { v = f64_mul(x, y); }
+        store64(&r + i * 8, _vd_op(v, x, y));
+    }
+    for (var j = 0; j < n; j = j + 1) { store64(out + j * 8, load64(&r + j * 8)); }
+    return out;
+}
+
+# Internal: out = a * s (op 0) or a / s (op 1), n components; returns out.
+fn _vd_sc(out, a, s, n, op) {
+    var r: i64[3];
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load64(a + i * 8);
+        var v = f64_mul(x, s);
+        if (op == 1) { v = f64_div(x, s); }
+        store64(&r + i * 8, _vd_op(v, x, s));
+    }
+    for (var j = 0; j < n; j = j + 1) { store64(out + j * 8, load64(&r + j * 8)); }
+    return out;
+}
+
+# Internal: NaN into the n components of out (a 0 operand's answer); returns 0.
+fn _vd_nanout(out, n) {
+    for (var i = 0; i < n; i = i + 1) { store64(out + i * 8, _VV_QNAN64); }
+    return 0;
+}
+
+# ================================================================
+# HVec2d
+# ================================================================
+
+# Writes (x, y) into the HVec2d out; returns out (0 for out = 0).
+# [measured: tests/modules_d.tcyr, group "3.6.0: HVec2d and HVec3d"]
+public fn hvec2d_set(out, x: f64, y: f64) {
+    if (out == 0) { return 0; }
+    var bx: i64 = x;
+    var by: i64 = y;
+    store64(out, bx);
+    store64(out + 8, by);
+    return out;
+}
+
+# a + b into out, each component one IEEE addition; returns out.
+public fn hvec2d_add(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 2); }
+    return _vd_cw(out, a, b, 2, 0);
+}
+
+# a - b into out; returns out.
+public fn hvec2d_sub(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 2); }
+    return _vd_cw(out, a, b, 2, 1);
+}
+
+# a * b component-wise into out; returns out.
+public fn hvec2d_mul(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 2); }
+    return _vd_cw(out, a, b, 2, 2);
+}
+
+# a * s into out, each component one IEEE product; returns out.
+public fn hvec2d_scale(out, a, s: f64) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 2); }
+    var sb: i64 = s;
+    return _vd_sc(out, a, sb, 2, 0);
+}
+
+# a / s into out, each component one IEEE quotient; returns out.
+public fn hvec2d_div(out, a, s: f64) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 2); }
+    var sb: i64 = s;
+    return _vd_sc(out, a, sb, 2, 1);
+}
+
+# -a into out, each sign bit flipped (exact); returns out.
+public fn hvec2d_neg(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 2); }
+    var x = load64(a);
+    var y = load64(a + 8);
+    store64(out, x ^ _VV_SIGN64);
+    store64(out + 8, y ^ _VV_SIGN64);
+    return out;
+}
+
+# (-y, x), a turned a quarter counter-clockwise, exact; returns out.
+public fn hvec2d_perp(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 2); }
+    var x = load64(a);
+    var y = load64(a + 8);
+    store64(out, y ^ _VV_SIGN64);
+    store64(out + 8, x);
+    return out;
+}
+
+# a . b, the double nearest ax bx + ay by.
+public fn hvec2d_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_dot(a, b, 2));
+}
+
+# The double nearest ax by - ay bx: its sign is the turn from a to b, exactly.
+public fn hvec2d_perp_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_det(load64(a), load64(b + 8), load64(a + 8), load64(b), a, b, 2));
+}
+
+# |a|^2, the double nearest ax^2 + ay^2.
+public fn hvec2d_length_squared(a): f64 {
+    if (a == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, 0, 2, 1));
+}
+
+# |a|, the double nearest sqrt(ax^2 + ay^2), finite wherever it is (no square overflows on the way).
+public fn hvec2d_length(a): f64 {
+    if (a == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, 0, 2, 0));
+}
+
+# |a - b|^2, the double nearest the exact value.
+public fn hvec2d_distance_squared(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, b, 2, 1));
+}
+
+# |a - b|, the double nearest the exact distance.
+public fn hvec2d_distance(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, b, 2, 0));
+}
+
+# a / |a| into out, each component the double nearest a_i / |a|; (+0, +0) where a is 0 or has a NaN or infinite
+# component. Returns out.
+public fn hvec2d_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 2); }
+    if (_vd_normalize(out, a, 2) == 0) {
+        store64(out, 0);
+        store64(out + 8, 0);
+    }
+    return out;
+}
+
+# a / |a| into out, returning 1; 0 and out untouched where a is 0 or not finite.
+public fn hvec2d_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    if (_vd_normalize(out, a, 2) == 0) { return 0; }
+    return 1;
+}
+
+# 1 when both components are finite, else 0 (0 for a = 0).
+public fn hvec2d_is_finite(a) {
+    if (a == 0) { return 0; }
+    return _vd_ok(a, 2, 0);
+}
+
+# ================================================================
+# HVec3d
+# ================================================================
+
+# Writes (x, y, z) into the HVec3d out; returns out (0 for out = 0).
+# [measured: tests/modules_d.tcyr, group "3.6.0: HVec2d and HVec3d"]
+public fn hvec3d_set(out, x: f64, y: f64, z: f64) {
+    if (out == 0) { return 0; }
+    var bx: i64 = x;
+    var by: i64 = y;
+    var bz: i64 = z;
+    store64(out, bx);
+    store64(out + 8, by);
+    store64(out + 16, bz);
+    return out;
+}
+
+# a + b into out; returns out.
+public fn hvec3d_add(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 3); }
+    return _vd_cw(out, a, b, 3, 0);
+}
+
+# a - b into out; returns out.
+public fn hvec3d_sub(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 3); }
+    return _vd_cw(out, a, b, 3, 1);
+}
+
+# a * b component-wise into out; returns out.
+public fn hvec3d_mul(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 3); }
+    return _vd_cw(out, a, b, 3, 2);
+}
+
+# a * s into out; returns out.
+public fn hvec3d_scale(out, a, s: f64) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 3); }
+    var sb: i64 = s;
+    return _vd_sc(out, a, sb, 3, 0);
+}
+
+# a / s into out; returns out.
+public fn hvec3d_div(out, a, s: f64) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 3); }
+    var sb: i64 = s;
+    return _vd_sc(out, a, sb, 3, 1);
+}
+
+# -a into out, each sign bit flipped; returns out.
+public fn hvec3d_neg(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 3); }
+    var x = load64(a);
+    var y = load64(a + 8);
+    var z = load64(a + 16);
+    store64(out, x ^ _VV_SIGN64);
+    store64(out + 8, y ^ _VV_SIGN64);
+    store64(out + 16, z ^ _VV_SIGN64);
+    return out;
+}
+
+# a . b, the double nearest ax bx + ay by + az bz.
+public fn hvec3d_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_dot(a, b, 3));
+}
+
+# a x b into out, right-handed, each component the double nearest its exact value; returns out.
+public fn hvec3d_cross(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vd_nanout(out, 3); }
+    var ax = load64(a);
+    var ay = load64(a + 8);
+    var az = load64(a + 16);
+    var bx = load64(b);
+    var by = load64(b + 8);
+    var bz = load64(b + 16);
+    var x = _vd_det(ay, bz, az, by, a, b, 3);
+    var y = _vd_det(az, bx, ax, bz, a, b, 3);
+    var z = _vd_det(ax, by, ay, bx, a, b, 3);
+    store64(out, x);
+    store64(out + 8, y);
+    store64(out + 16, z);
+    return out;
+}
+
+# |a|^2, the double nearest the exact value.
+public fn hvec3d_length_squared(a): f64 {
+    if (a == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, 0, 3, 1));
+}
+
+# |a|, the double nearest the exact length.
+public fn hvec3d_length(a): f64 {
+    if (a == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, 0, 3, 0));
+}
+
+# |a - b|^2, the double nearest the exact value.
+public fn hvec3d_distance_squared(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, b, 3, 1));
+}
+
+# |a - b|, the double nearest the exact distance.
+public fn hvec3d_distance(a, b): f64 {
+    if (a == 0 || b == 0) { return _vd_ret(_VV_QNAN64); }
+    return _vd_ret(_vd_norm(a, b, 3, 0));
+}
+
+# a / |a| into out, each component the double nearest a_i / |a|; zeros where a is 0 or not finite. Returns out.
+public fn hvec3d_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 3); }
+    if (_vd_normalize(out, a, 3) == 0) {
+        store64(out, 0);
+        store64(out + 8, 0);
+        store64(out + 16, 0);
+    }
+    return out;
+}
+
+# a / |a| into out, returning 1; 0 and out untouched where a is 0 or not finite.
+public fn hvec3d_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    if (_vd_normalize(out, a, 3) == 0) { return 0; }
+    return 1;
+}
+
+# 1 when all three components are finite, else 0 (0 for a = 0).
+public fn hvec3d_is_finite(a) {
+    if (a == 0) { return 0; }
+    return _vd_ok(a, 3, 0);
+}
+
+# (x, y) of a into the HVec2d out, exact; returns out.
+public fn hvec3d_truncate(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vd_nanout(out, 2); }
+    var x = load64(a);
+    var y = load64(a + 8);
+    store64(out, x);
+    store64(out + 8, y);
     return out;
 }
 

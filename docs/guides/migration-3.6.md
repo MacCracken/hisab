@@ -61,7 +61,8 @@ it takes this tag. None calls a renamed colour function. garjan (2 calls) and na
   new ones are the right ones: 1.4.0 added its correction again at every step.
 - `HVec2f`, `HVec3f` and the `hvec2f_*` / `hvec3f_*` operations: f32 vectors as records you declare (`var v: HVec2f;`),
   passed by pointer, each result the f32 nearest its exact value. Scalars come back as `f32`, so bind them typed:
-  `var d: f32 = hvec2f_dot(&a, &b);`. This is what needs cyrius 6.7.23.
+  `var d: f32 = hvec2f_dot(&a, &b);`. This is what needs cyrius 6.7.23. `HVec2d`, `HVec3d` and `hvec2d_*` /
+  `hvec3d_*` are the same in f64, scalars returned as `f64`.
 - `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`: the composite rule hisab 1.4.0 had as
   `integral_gauss_legendre(f, a, b, panels)`, now with a context word and 5 or 16 points. Its digits are not 1.4.0's: the
   sums are compensated and the order of operations is documented in its comment.

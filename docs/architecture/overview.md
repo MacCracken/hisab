@@ -23,8 +23,8 @@ hisab (Cyrius)
 │   ├── vec2.cyr           — HVec2: 2D f64 vector (heap-allocated)
 │   ├── vec3.cyr           — HVec3: 3D f64 vector with cross, reflect, min/max (SIMD f64v)
 │   ├── vec4.cyr           — HVec4: 4D f64 vector, Vec3 conversion (SIMD f64v)
-│   ├── vecval.cyr         — HVec2f / HVec3f (3.6.0): f32 records by pointer, no allocation, each result the
-│   │                        float nearest its exact value
+│   ├── vecval.cyr         — HVec2f / HVec3f and HVec2d / HVec3d (3.6.0): f32 and f64 records by pointer, no
+│   │                        allocation, each result the float nearest its exact value
 │   ├── quat.cyr           — HQuat: quaternion with slerp, rotation, axis-angle
 │   ├── mat3.cyr           — 3x3 matrix: mul, inverse, determinant, from_quat
 │   └── mat4.cyr           — 4x4 matrix: inverse, SRT, projections, look-at

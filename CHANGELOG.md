@@ -34,8 +34,15 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   where it is 1. Against exact rationals, 70,000 rows of seven input families, 3.5 million results: 0 wrong, the same
   bits on aarch64. A NaN result is the first NaN input, quieted, or `0x7FC00000`, on every target. Unlike glam's f32
   types, a length or normalisation does not overflow inside the formula: (FLT_MAX, FLT_MAX) normalizes to (√½, √½).
-  The f64 records and glam's own operation order (sharira) are still to come in 3.6.0.
   [measured: scratch p6/vv/vvprobe.cyr with oracle32.py, x86_64 and aarch64, 2026-12-20]
+  **And in f64**: `HVec2d` (16 bytes) and `HVec3d` (24), `hvec2d_*` / `hvec3d_*`, the same operations and the same
+  contract, each result the double nearest its exact value, subnormal results and overflow to infinity included. Where
+  every component is 0 or within [2⁻⁴⁰⁰, 2⁴⁰⁰) the formula runs in double-double with a bound of 2⁻⁹³ to 2⁻⁹⁵ of its
+  terms; elsewhere, and near a midpoint, an integer tier decides (every double is an integer times 2⁻¹⁰⁷⁶), its limbs on
+  the call's stack. A length whose squares overflow is finite where the length is: (3, 4)·2¹⁰⁰⁰ gives 5·2¹⁰⁰⁰. (1 + 2⁻⁵²,
+  1) × (1, 1 − 2⁻⁵³) is 2⁻⁵³ − 2⁻¹⁰⁵, where the f64 formula says 0. Against exact rationals, 40,000 rows of eight
+  families, 2 million results: 0 wrong, the same bits on aarch64. glam's own operation order (sharira) is still to come
+  in 3.6.0. [measured: scratch p62/vd/vdprobe.cyr with oracle64.py, x86_64 and aarch64, 2026-12-20]
 - **calc** — `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, the composite Gauss-Legendre rule with a
   context word (brahmanda's filing): 5 or 16 points a panel, `f` called as `f(ctx, x)`, nothing allocated, and an
   integrand may call it again. The 16 nodes and weights are each the double nearest the exact value, certified two ways
@@ -140,6 +147,17 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   [measured: scratch ab3 runs of tests/hisab.bcyr, five interleaved rounds on one core at load 1.6 to 7.8, 2026-12-20]
 - **Short direct transforms are 2.3 to 3.1 times faster** than in the second part: `num_dst` of 14 values 5.7 → 1.8 µs, `num_dct` of
   12 4.2 → 1.8. [measured: scratch p3/dst.cyr, fastest of 15,000 calls, load 5.6, 2026-12-20]
+- **The value-type vectors cost more than the formula evaluated plainly, and the f32 tier's common path got cheaper**
+  (6a-1 against 6a-2: geometric mean 0.994 over the 527 shared rows; five interleaved rounds on one core, every run
+  started on an idle machine). [measured: scratch ab/run.sh and cmp.py, 7105e63 against the 6a-2 tree, 2026-12-20]
+  - f32, a low-bits test clearing nearly every call: `hvec2f_dot` 29.6 → 18.1 ns, `_length` 42.5 → 28.4,
+    `_distance` 55.0 → 43.6, `hvec3f_cross` 79.9 → 44.3, `hvec3f_normalize_or_zero` 100 → 56. Beside raasta's recipe as
+    written (f64, rounded once): `dot` 18.1 against 2.9 ns, `distance` 43.6 against 5.0. `hvec3f_dot` is 48.7 ns either
+    way, and a cancelling one 139 ns.
+  - f64: `hvec2d_dot` 79 ns against 2.6 for the f64 formula, `hvec2d_length` 111 against 3.1, `hvec3d_normalize_or_zero`
+    219, `hvec3d_cross` 242. The integer tier is slower still: 16.3 µs for a 3-D dot whose terms cancel inside the window
+    (2⁴⁰⁰ − 2⁴⁰⁰ + (1 + 2⁻⁵²)) and 61 µs for the length of (3, 4, 0)·2¹⁰⁰⁰, because every value is held at the fixed
+    scale 2⁻¹⁰⁷⁶, about 70 limbs even near 1. The roadmap carries the ways to cut it; no answer depends on them.
 - **Parts 4 and 5 are neutral over the rows they share with Part 3**: geometric mean 0.9994 over 505 rows, median 1.000. Both trees
   under 6.7.24, five interleaved rounds on one core, every run started on an idle machine (load 0.4 to 0.9).
   [measured: scratch ab/run.sh and cmp.py, d4ebb24 against 8773a25, 2026-12-20]

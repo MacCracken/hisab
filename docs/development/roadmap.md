@@ -31,19 +31,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16661** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2370, edge_cases 2040, abuse 2759.
+- Suite **16702** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2411, edge_cases 2040, abuse 2759.
 - Constant gate **571/571** (41 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
 - Public surface **729** declarations (887 gate probes; all 1692 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **527** benchmarks.
+- **537** benchmarks.
 - **36** modules in `[lib]` (35 math modules and `heap.cyr`, the allocation scope), plus the
   `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 80,595 lines, 4,236,092 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (733 of 733); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (767 of 767); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -144,9 +144,9 @@ pramana and sharira carry transcriptions and convert when they can. tara waits f
 **The rows, in the order they are worked:**
 
 1. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately).
-   **The f32 records have landed** (`src/vecval.cyr`, `HVec2f` / `HVec3f`, each result correctly rounded), which is all
-   raasta's M1 needs. Left: the f64 records (`HVec2d` / `HVec3d`, the same contract; f64 inputs need exponent scaling and
-   an integer tier where products leave the double range), then glam's order for sharira.
+   **The f32 and f64 records have landed** (`src/vecval.cyr`: `HVec2f` / `HVec3f` and `HVec2d` / `HVec3d`, each result
+   correctly rounded), all raasta's M1 needs. Left: glam 0.29.3's order for sharira (Vec2, Vec3, Quat, Mat3, Mat4, in
+   f32 and f64).
    [`issues/2026-12-02-no-f32-value-type-vector-tier.md`](issues/2026-12-02-no-f32-value-type-vector-tier.md): packed
    records by pointer, results through out-pointers that may alias an input, no allocation. raasta needs `Vec2` first
    and each operation evaluated in f64 and rounded once; sharira needs glam 0.29.3's scalar order, quaternions and `Mat4`.
@@ -178,6 +178,13 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
   measure, with its cost. [measured: scratch p3/acc2.cyr and judge.py, 2026-12-20]
 - **The DCT / DST crossover** *(no API)*: `_numx_use_fft` prices a direct term at the old cost of a sine call; a term is now a
   table read, so the direct path should win for longer lengths than it is given.
+- **`vecval.cyr`'s cost** *(no API; no answer moves)*: f32 `dot` 18 ns against 2.9 for the f64 formula rounded once,
+  `distance` 44 against 5; f64 `dot` 79 against 2.6, `length` 111 against 3.1; the integer tier 16.3 µs for a cancelling
+  3-D dot inside the window and 61 µs for (3, 4, 0)·2¹⁰⁰⁰. To measure, each against these rows: a per-call scale for the
+  integers (collision_mesh's lowest-bit e0) instead of the fixed 2⁻¹⁰⁷⁶, which holds a value near 1 in about 70 limbs;
+  exact expansions of doubles inside the window instead of integers (the f32 tier's `_vv_grow` and midpoint test, with a
+  midpoint as two doubles); fewer calls, arrays and stores on the certified paths (the f32 3-D dot did not move with the
+  low-bits test). [measured: scratch ab runs of tests/hisab.bcyr, 6a-1 and 6a-2, idle, 2026-12-20]
 - **Two names shared with sankhya** (API): its bundle also defines `EPSILON_F64` and `f64_approx_eq`. No repository holds
   both bundles today. [measured: scan of 791 public names against the 6.7.24 stdlib and every sibling dist/, 2026-12-20]
 

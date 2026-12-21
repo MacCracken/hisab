@@ -1,8 +1,6 @@
-# hisab 3.5 has no polynomial least squares: 1.4.0's `least_squares_poly` has no Cyrius counterpart, and ganita's general solver differs and allocates — open
+# hisab 3.5 has no polynomial least squares: 1.4.0's `least_squares_poly` has no Cyrius counterpart, and ganita's general solver differs and allocates — closed in 3.6.0
 
-**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (2026-12-21): `least_squares_poly(xs, ys, n, degree, out_coeffs, scratch)`, lowest
-degree first, into caller storage, by the better-conditioned method the filing preferred (orthogonal polynomials in
-double-double), each coefficient the nearest double or the fit refused. Archived at the 3.6.0 close.
+**Status:** ✅ **CLOSED in 3.6.0** (2026-12-20). `least_squares_poly(xs, ys, n, degree, out_coeffs, scratch)`, by orthogonal polynomials in double-double: the better-conditioned method the filing preferred.
 **Filed:** 2026-11-15, from pramana's Rust → Cyrius port, probe P5 (`pramana/scripts/probes/p5_linalg.cyr` against its
 Rust twin on hisab 1.4.0; write-up `pramana/docs/development/port-parity.md` §6.1).
 **Reporter:** pramana 2.0.0 port (conversion ledger L5; `pramana/docs/development/pramana-port-plan.md` §10).
@@ -36,3 +34,16 @@ caller storage, with a documented algorithm.
 
 pramana transcribes 1.4.0's `least_squares_poly` into its `src/linalg.cyr` with caller scratch (ledger L5,
 `UPSTREAM(L5)`), as kimiya did for its own fits.
+
+## Closed in 3.6.0
+
+`least_squares_poly(xs, ys, n, degree, out_coeffs, scratch)`, by orthogonal polynomials in double-double: the better-conditioned method the filing preferred. The CHANGELOG's 3.6.0 entry has the contract, the
+proof and the cost; `docs/guides/migration-3.6.md` says how to call it.
+
+**Paired run**, cyrius 6.7.24, x86_64, 2026-12-20: `2026-11-15-no-polynomial-least-squares-repro-3.6.0.cyr`, the same program
+against each release's bundle.
+
+| bundle | build | run |
+|---|---|---|
+| 3.5.0 | refused: undefined function 'least_squares_poly' | - |
+| 3.6.0 | 0 warnings | exits 0 |

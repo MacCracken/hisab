@@ -54,7 +54,7 @@ Hisab is a pure mathematics library written in Cyrius providing linear algebra, 
 
 | Version | Supported |
 |---------|-----------|
-| hisab 3.x (current: 3.5.x) | Yes |
+| hisab 3.x (current: 3.6.x) | Yes |
 | hisab 2.24.x (supported 2.x line) | Yes |
 | hisab 2.0–2.23 | Best-effort |
 | Rust 1.x | Available via pre-2.0 git tags, unsupported |
@@ -106,7 +106,8 @@ Hisab is a pure mathematics library written in Cyrius providing linear algebra, 
   is discharged: nine repaired into live assertions, the tenth re-measured and reclassified
   `[BY DESIGN]`, and two of its own reproducers corrected in place rather than trusted
 - The struct-layout contract has a gate that can fail (3.2.0): all **22** public structs are pinned to
-  their exact measured `sizeof` in `tests/abuse.tcyr`, proven to fire on a one-field change. The 32
+  their exact measured `sizeof` in `tests/abuse.tcyr`, proven to fire on a one-field change (3.6.0's twelve packed records
+  are pinned in `tests/modules_d.tcyr`). The 32
   assertions that stood there since 2.9.0 (`> 0`, `% 8 == 0`) could not fail on any layout change
 - Fixes are **mutation-proven**: a repair lands only once its source file has been reverted and the
   new assertions confirmed to fail. Where a defect is a cost rather than a wrong answer, that is
@@ -116,7 +117,7 @@ Hisab is a pure mathematics library written in Cyrius providing linear algebra, 
   `scripts/check-constants.sh` (a CI gate since 2.6.12, after seven mis-transcribed tables shipped).
   The gate was itself audited: until 2.7.0 its regex rejected `_` digit separators and it silently
   skipped **35 of 145** declarations while printing "110/110 verified" — one of the skipped constants
-  encoded ~1e16 against a documented 1e15. **572/572 verified, 41 skipped** at 3.5.0, function-local constants and one-value expression sites included (325/325 at 3.4.2, 324/324 at 3.4.1, 258/258 at 3.4.0, 211/211 at 3.3.7, where every comment became an exact reading — a decimal must round to the encoded bits — and enum members joined the population; 209/209 at 3.3.6, 203/203 at 3.3.5, 177/177 at 3.3.4, 161/161 at 3.3.3, 155/155 at
+  encoded ~1e16 against a documented 1e15. **614/614 verified, 55 skipped** at 3.6.0, function-local constants and one-value expression sites included (572/572 at 3.5.0, 325/325 at 3.4.2, 324/324 at 3.4.1, 258/258 at 3.4.0, 211/211 at 3.3.7, where every comment became an exact reading — a decimal must round to the encoded bits — and enum members joined the population; 209/209 at 3.3.6, 203/203 at 3.3.5, 177/177 at 3.3.4, 161/161 at 3.3.3, 155/155 at
   3.3.2, which deleted eight dead hex constants; 163/163 at 3.3.0 and 3.3.1; the live count is in the roadmap's
   *Current* section), and since 2.20.0 the gate also catches a comment on the line above its
   declaration (a shape that had let a mis-transcribed `F64_1E_NEG30`

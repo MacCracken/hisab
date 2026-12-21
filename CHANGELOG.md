@@ -1,13 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [3.6.0] - 2026-12-20 — cyrius 6.7.24, correctly rounded trigonometry, value-type vectors, every open filing
 
 The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6.md)**.
 
 ### Breaking
 - **The minimum toolchain is cyrius 6.7.23** (6.6.3 through 3.5.0): the value-type vectors return `: f32`, which 6.7.22
-  refuses ("type 'f32' cannot be a fn return type"). Every direct consumer pins 6.7.18 and moves its pin when it takes
-  this tag. [measured: scratch p6 probe from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
+  refuses ("type 'f32' cannot be a fn return type"). Fourteen of the sixteen direct consumers pin 6.7.18 and
+  move their pin when they take this tag; hoosh and kana are on 6.7.24. [measured: scratch p6 probe from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
 - **Four colour functions are renamed**: `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and `unpremultiply_alpha`
   take a `hisab_` prefix. ranga exports the same four names with other meanings, so a program holding both did not
   compile, or silently swapped the two sRGB functions (soorat's filing). With both bundles in one program, ranga's
@@ -74,7 +74,7 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   except one that is exactly 0 and is lost moving back to x, which comes back tiny; the rest are 239 singular sets (fewer
   than degree + 1 distinct points, counted, not judged by a threshold), 10 true overflows and 33 refusals. Over 20,000
   fits to points clustered on purpose, none of the 15,406 returned is off. NIST's Wampler1 gives its six certified 1s
-  exactly. [measured: scratch p7/judge.py, j2.py and fam7.py, 2026-12-21]
+  exactly. [measured: scratch p7/judge.py, j2.py and fam7.py, 2026-12-20]
 - **linalg_ext** — `eigen_symmetric_tol(A, n, tol, max_sweeps, out_vals, out_vecs, scratch)`, cyclic Jacobi with a
   tolerance and a budget, on flat row-major arrays, allocating nothing (pramana's filing). tol is relative, |a_pq| against
   sqrt|a_pp| sqrt|a_qq|, so scaling A changes nothing (1.4.0's was tol^2, absolute); 0 asks for all a double allows. It
@@ -83,7 +83,7 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   columns, and only the upper triangle is read. At tol = 0, over 1,000 matrices of ten families: vectors orthonormal to 4.2 eps,
   residuals under 4 eps of the largest eigenvalue and graded positive definite eigenvalues within 3.6 eps of themselves;
   in the family near 2^-1040, where the subnormal grid is coarser than that, each eigenvalue is the nearest double.
-  [measured: scratch p7/judge.py, exact residuals and a 60-digit Jacobi, 2026-12-21]
+  [measured: scratch p7/judge.py, exact residuals and a 60-digit Jacobi, 2026-12-20]
 - **calc** — `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, the composite Gauss-Legendre rule with a
   context word (brahmanda's filing): 5 or 16 points a panel, `f` called as `f(ctx, x)`, nothing allocated, and an
   integrand may call it again. The 16 nodes and weights are each the double nearest the exact value, certified two ways
@@ -193,7 +193,7 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   12 x 12: `eigen_symmetric_tol` 79 µs at tol = 0 and 55 at 1e-5, `eigen_symmetric` 104. Medians of three rounds, spread
   6 to 11 %: other work ran beside them. No existing source line changed (451 added, 0 removed), and the 551 shared rows
   have a median ratio of 0.998, but one binary's own rounds differed by 9 %, so they resolve nothing finer.
-  [measured: scratch ab/run3.sh, 5ccc047 against the part 7 tree, 2026-12-21]
+  [measured: scratch ab/run3.sh, 5ccc047 against the part 7 tree, 2026-12-20]
 - **glam's order costs what its operations cost, and nothing already in the library moved** (6a-2 against 6b: geometric
   mean 1.001 over the 537 shared rows; three interleaved rounds on one core, every run started on an idle machine).
   [measured: scratch ab/run2.sh, a47fb59 against the 6b tree (binary D, identical to its bench), 2026-12-20]

@@ -4,9 +4,9 @@
 
 Higher math for the AGNOS ecosystem — linear algebra, geometry, calculus, numerical methods, automatic differentiation, symbolic algebra, and more. Written in [Cyrius](https://github.com/MacCracken/cyrius), ported from Rust.
 
-Used by fifteen repos that pull `dist/hisab.cyr` SHA-locked, all on hisab 3.4.1 and cyrius 6.7.18: attn11, dhvani, garjan, ghurni, goonj, hoosh, kimiya, naad, nidhi, prani, svara and ushma, plus impetus, prakash and pravash as a test dependency. jalwa, shabda and shabdakosh carry a copy transitively through one of them. Manifests were read 2026-11-14. 3.4.2 is these consumers' filings: the allocation scope, the queries and transforms into caller storage, matrix-free CG, and sakshi as a stdlib leaf. 3.5.0 breaks the API again (below); none of the fifteen calls a retired name.
+Used by sixteen repos that pull `dist/hisab.cyr` SHA-locked: dhvani, garjan, ghurni, goonj, hoosh, naad, nidhi, prani and svara on 3.5.0, attn11, kimiya and ushma on 3.4.1, and impetus, kana, prakash and pravash as a test dependency. jalwa, jivanu, shabda, shabdakosh, soorat and tara carry a copy through one of them. Manifests were read 2026-12-20. 3.6.0 breaks the API again (below); no consumer calls a renamed name, and most must move their cyrius pin with the tag.
 
-⚠ [impetus](https://github.com/MacCracken/impetus) (physics), [kiran](https://github.com/MacCracken/kiran) (engine), [joshua](https://github.com/MacCracken/joshua) (simulation), [aethersafha](https://github.com/MacCracken/aethersafha) (compositor), [hisab-mimamsa](https://github.com/MacCracken/hisab-mimamsa) (theoretical physics) and [kana](https://github.com/MacCracken/kana) (quantum science) are **planned** — Rust repos awaiting a Cyrius port, except aethersafha, which is ported but declares no hisab dependency yet.
+⚠ [kiran](https://github.com/MacCracken/kiran) (engine), [joshua](https://github.com/MacCracken/joshua) (simulation), [aethersafha](https://github.com/MacCracken/aethersafha) (compositor) and [hisab-mimamsa](https://github.com/MacCracken/hisab-mimamsa) (theoretical physics) are **planned** — Rust repos awaiting a Cyrius port, except aethersafha, which is ported but declares no hisab dependency yet.
 
 For expression evaluation and unit conversion, see [abaco](https://github.com/MacCracken/abaco).
 
@@ -14,6 +14,9 @@ For expression evaluation and unit conversion, see [abaco](https://github.com/Ma
 
 `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha` and `unpremultiply_alpha` take a `hisab_` prefix, because ranga
 exports the same four names with other meanings. `f64_fmod` and `f64_copysign` are the stdlib's now, with the same bits.
+New: value-type vectors, quaternions and matrices that allocate nothing (`hvec2f_*` correctly rounded, `glam_*` in glam
+0.29.3's order, f32 and f64), `least_squares_poly`, `eigen_symmetric_tol`, `calc_integral_gauss_legendre`, `num_rk4_steps`,
+`orient2d_sign` and the complex `_into` forms.
 Read **[docs/guides/migration-3.6.md](docs/guides/migration-3.6.md)**.
 
 ## ⛔ 3.5.0 retires 16 names and makes 23 constants enum members
@@ -121,7 +124,7 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "math", "ganita", "tagged", "r
 
 [deps.hisab]
 git     = "https://github.com/MacCracken/hisab.git"
-tag     = "3.5.0"
+tag     = "3.6.0"
 modules = ["dist/hisab.cyr"]   # ~4.4 MB self-contained bundle (all 38 modules)
 # `dist/hisab.deps` is tracked as of 2.9.2 -- `cyrius deps` reads that sidecar and
 # pulls in the 9 stdlib leaves the bundle needs, so the `stdlib` list above only has
@@ -208,7 +211,7 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 
 | Metric | Value |
 |--------|-------|
-| Version | 3.5.0 |
+| Version | 3.6.0 |
 | Library | 38 modules (37 math, plus the allocation scope), ~85,500 lines of Cyrius |
 | Tests | 16808 assertions across 8 suites |
 | Benchmarks | 556 operations |

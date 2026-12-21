@@ -3,7 +3,7 @@
 > Equation reference: see [`math.md`](math.md) (CGA operators + a catalogue index
 > of the library's other formula families).
 >
-> hisab v3.5.0 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
+> hisab v3.6.0 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
 > plus the bundle's `visibility.cyr` marker, 85,548 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
 > 6.7.24; a consumer needs cyrius ≥ 6.7.23 (`f32` returns; the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3
 > through 3.5.0).
@@ -274,24 +274,15 @@ dy/dt = f(t, y)
 
 ## Consumers
 
-Ten repos pull `dist/hisab.cyr` SHA-locked today — prakash (tag 3.2.1, the first past the `Result`
-break), svara, naad, goonj (tag 2.22.1), dhvani, attn11, ghurni, prani, garjan, nidhi (tag 2.11.2);
-pins read from their manifests 2026-09-30; goonj and attn11 pin cyrius 6.6.2, below the 3.1.0+
-bundle's minimum. Four more (jalwa, ranga, shabda, shabdakosh) carry a copy transitively. The
-whole surface they reach is **34 public fns in 8 modules** (vec3, num, num_ext, calc, calc_ext, geo,
-geo_advanced, f64_util; re-counted 2026-09-30, 35 at the 2026-09-14 count) — the measured
-per-module column is in the roadmap's *Boundary with Abaco* table. The projects below are the
-**planned** consumers. impetus, kiran, joshua, hisab-mimamsa and kana are Rust repos awaiting a
-Cyrius port. aethersafha is a Cyrius port now (`cyrius = "6.6.11"`) and abaco a Cyrius repo
-(`cyrius = "6.6.12"`), and neither declares `[deps.hisab]` (both manifests read 2026-09-30);
-abaco's README calls hisab a sibling.
+Sixteen repos pull `dist/hisab.cyr` SHA-locked today, and six more carry a copy through one of them; the roadmap's
+*Consumers* section has each one's tag and cyrius pin (manifests read 2026-12-20). The projects below are the **planned**
+consumers. kiran, joshua and hisab-mimamsa are Rust repos awaiting a Cyrius port. aethersafha is a Cyrius port and abaco a
+Cyrius repo, and neither declares `[deps.hisab]`; abaco's README calls hisab a sibling.
 
 | Planned project | What it would use |
 |---------|-------------|
-| **impetus** | Transforms, GJK/EPA, PGS solver, inertia tensors, BVH |
 | **kiran** | Projections, frustum, BVH, ray tests, easing |
 | **joshua** | DOPRI45, BDF, symplectic, optimization, PCG32 |
 | **aethersafha** | Projections, compositing, tone mapping, color |
 | **abaco** | Symbolic algebra, interval arithmetic — a plan on hisab's side only: abaco's README calls hisab a sibling, not a consumer |
 | **hisab-mimamsa** | Tensors, Lie groups, diffgeo, complex LA, CGA |
-| **kana** | Tensors, Lie groups, complex LA, spinors |

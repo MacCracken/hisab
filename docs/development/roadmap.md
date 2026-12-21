@@ -28,7 +28,7 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - **Physics simulation** -- impetus
 - **Game engine** -- kiran
 
-## Current — v3.5.0
+## Current — v3.6.0
 
 **Status**:
 - Suite **16808** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
@@ -48,7 +48,7 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
 
-Four releases broke the API, and each has a consumer guide:
+Five releases broke the API, and each has a consumer guide:
 - **3.0.0** moved to `Result<T, E>` with no deprecation window
   ([`../guides/migration-3.0.md`](../guides/migration-3.0.md)). **2.24.0 is the supported 2.x line.**
 - **3.3.0** made the bundle private and removed the accidental public names
@@ -57,34 +57,17 @@ Four releases broke the API, and each has a consumer guide:
   the fabricated-answer class ([`../guides/migration-3.4.md`](../guides/migration-3.4.md)).
 - **3.5.0** retired 16 more, gave `world_to_screen_checked` a depth-range parameter and made 23
   public constants enum members ([`../guides/migration-3.5.md`](../guides/migration-3.5.md)).
+- **3.6.0** needs cyrius 6.7.23 and renamed four colour functions
+  ([`../guides/migration-3.6.md`](../guides/migration-3.6.md)).
 
 ⚠ **hisab ≥ 3.6.0 requires cyrius ≥ 6.7.23** (`f32` returns in the value-type vectors; the stdlib's `f64_fmod` /
-`f64_copysign` and ganita 1.5.1 need 6.7.22); 3.1.0 to 3.5.0
-require 6.6.3 (`public struct` + `#derive`). Measured on the 3.5.0 bundle from pinned dirs (2026-11-14):
-- 6.6.2 refuses it with the known `#derive` error.
-- Under every installed pin from 6.6.3 to 6.7.18, 37 toolchains, a cross-module program of 32 readings
-  over the release's new and changed entry points builds with no warning, with the manifest's 17 leaves
-  and with the sidecar's 9 plus `syscalls` and `io`, and runs; its output is byte-identical on all 74
-  builds. `check-miscompile.sh` passes on the bundle under 6.6.3 and 6.7.18. The suites under 6.6.3
-  fail 114 assertions and under 6.6.10 59, each the pin's own transcendentals, ganita's SVD, the INS5
-  instrument or the carried `_geo_cross_exact` +0 (CHANGELOG 3.5.0).
-  [measured: scratch pins/probe_main.cyr, both leaf sets per pin; scratch oldpin/run_oldpin.sh, 2026-11-14]
-- 3.4.2's run: under 6.6.3, 6.6.4, 6.6.5, 6.6.10, 6.6.13, 6.6.20, 6.7.9 and 6.7.18 its cross-module
-  program built with no warning and ran, bit-identical but for three DST values on 6.6.3–6.6.5
-  (`num_dst`'s and `num_dst_into`'s alike), which take those pins' sin / cos.
-- 3.4.1's run: under 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12, 6.6.13, 6.6.14, 6.6.20, 6.7.9 and 6.7.18 a cross-module
-  consumer program of 34 readings (a cross product, adaptive Simpson, bisection, `f64_fmod(1, 0)`,
-  Pollard rho, `eigen_power`, SVD, `cx_powf`, FFT, an octree, `gjk_epa_3d`, a ray, `sdf_capsule`,
-  `expr_diff`, `sym_rewrite`, BDF-2, BFGS, a dual) builds two ways, with the manifest's 16 stdlib
-  leaves and with the sidecar's 7 plus `syscalls`, `string` and `io`, with no warning, and runs; under
-  6.6.4 and 6.6.15–6.6.19 with the 16. The output is bit-identical on every pin except SVD's two
-  singular values, which move by at most 2 ulp at 6.6.16 with the pin's own ganita.
-- Earlier runs found `cx_powf(·, ±Inf)` NaN on 6.6.3 / 6.6.6 (their ganita `pow`), and `ivl_sin`
-  ([−1, 1]) and the perspective focal term (x87 `sin`/`cos`) different below 6.6.9.
-- A 3.4.0 merge build was refused under 6.6.3 alone (`duplicate variable` in `_sym_rewrite_single`,
-  repaired before release): the class *Decisions owed* #4 is about.
-- ⚠ On 6.6.3 a private fn is still reachable through `&name`. That is upstream, fixed in 6.6.4;
-  see *Decisions owed*.
+`f64_copysign` and ganita 1.5.1 need 6.7.22); 3.1.0 to 3.5.0 require 6.6.3. The runs behind each older release's
+floor are in its CHANGELOG entry. Measured on the 3.6.0 bundle from pinned dirs (2026-12-20):
+- 6.7.22 refuses it ("type 'f32' cannot be a fn return type").
+- Under 6.7.23 and 6.7.24, every pin installed from the floor up, a cross-module program of 32 readings over old and
+  new entry points builds with no warning, with the manifest's 17 leaves and with the sidecar's 9 plus `syscalls` and
+  `io`, and runs; its output is byte-identical on all four builds. `check-miscompile.sh` passes on both.
+  [measured: scratch p8/c.cyr, both leaf sets per pin, 2026-12-20]
 - ⚠ **The sidecar is compile-verified since 3.3.7** (`cyrius distlib` ≥ 6.6.18 writes the `# Requires`
   block and `dist/hisab.deps`): 7 leaves through 3.4.1 (math, alloc, vec, ganita, result, str, fmt),
   9 from 3.4.2 (`fnptr` and `string` added). A consumer that received `assert`, `bench`, `args`, `io`,
@@ -98,8 +81,8 @@ require 6.6.3 (`public struct` + `#derive`). Measured on the 3.5.0 bundle from p
   asking, and when one does, the item gets a pinned version here first.
 - **The maintainer sets every release's number and contents.** The pins below are the plan of
   record, and they move only when the maintainer moves them.
-- **Breaking changes are pinned inside 3.x like any other item.** 3.0.0, 3.3.0, 3.4.0 and 3.5.0
-  broke the API. A break ships with a **Breaking** CHANGELOG section and a migration guide. A public name
+- **Breaking changes are pinned inside 3.x like any other item.** 3.0.0, 3.3.0, 3.4.0, 3.5.0 and
+  3.6.0 broke the API. A break ships with a **Breaking** CHANGELOG section and a migration guide. A public name
   whose meaning changes is retired, not redefined, because consumers compile the bundle under
   their own pins.
 - **`Dnnn` / `Knnn` are register IDs** in
@@ -122,47 +105,6 @@ before believing a row in either direction, including a row that says something 
 ---
 
 ## Pinned — 3.x minors (API and observable behaviour)
-
-### **[3.6.0]** — the toolchain, ganita's correctly rounded tier, and the open issues
-
-The maintainer's scope, 2026-12-20: hisab-mimamsa's port gate (H1 to H5 of §5 of its port plan), and every open file in
-`issues/`, those other repositories filed on that day included. It takes the number because it breaks the API. Rows leave
-here as they land: H1 (the pin), H2 (a build with no warnings), H3 (the correctly rounded tier), H4 (the complex `_into`
-forms), H5 (`num_rk4_steps`), brahmanda's Gauss-Legendre rule, raasta's orientation sign and ranga's colour names
-have.
-
-**Who waits for this release.** Three ports begin on a tag, not on a commit:
-
-| port | what it needs | the rows |
-|---|---|---|
-| hisab-mimamsa | all of H1 to H5 before its M0 | none left: it waits for the tag |
-| brahmanda | the quadrature rule before its M0, checked by its own plan's §5 step 0 | none left: it waits for the tag |
-| raasta | the f32 vectors before M1, the orientation sign before M4 | none left: it waits for the tag |
-
-pramana and sharira carry transcriptions and convert when they can. tara waits for ushma and kimiya to move their pins.
-
-**The rows, in the order they are worked:**
-
-1. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately).
-   **Landed, both halves**: the f32 and f64 records (`src/vecval.cyr`: `HVec2f` / `HVec3f` and `HVec2d` / `HVec3d`, each
-   result correctly rounded), all raasta's M1 needs; and glam 0.29.3's order for sharira (`src/vecglam.cyr`: Vec2 to
-   Mat4, f32 and f64, `glam_*` names). Removed from here at the close.
-   [`issues/2026-12-02-no-f32-value-type-vector-tier.md`](issues/2026-12-02-no-f32-value-type-vector-tier.md): packed
-   records by pointer, results through out-pointers that may alias an input, no allocation. raasta needs `Vec2` first
-   and each operation evaluated in f64 and rounded once; sharira needs glam 0.29.3's scalar order, quaternions and `Mat4`.
-   Both are owed, under different names: the plain names carry the accurate value, as accuracy is the reference here.
-   ⚠ A fn returning `: f32` needs cyrius 6.7.23 (6.7.22 refuses it), so this row raises the floor by one release.
-   [measured: scratch f32r.cyr from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
-2. **`eigen_symmetric` with a tolerance, a sweep budget and caller scratch** (API; pramana L6),
-   [`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`](issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md):
-   **landed** as `eigen_symmetric_tol`: a relative tolerance, a budget in sweeps, `n^2` words of the caller's scratch, the
-   order documented, and `Err(HSB_ERR_NO_CONVERGENCE)` with the last sweep's values where the budget runs out.
-3. **Polynomial least squares** (API; pramana L5),
-   [`issues/2026-11-15-no-polynomial-least-squares.md`](issues/2026-11-15-no-polynomial-least-squares.md): **landed** as
-   `least_squares_poly`: lowest degree first, into caller storage, by orthogonal polynomials in double-double, each
-   coefficient the double nearest the exact one or refused. pramana re-bounds its rows.
-
-If the release has to go out early, row 1 is a port's gate and 2 and 3 are not.
 
 ### **[unnumbered, after 3.6.0]** — SVD relative accuracy
 
@@ -1197,100 +1139,54 @@ because once the reason is gone, "deferred with a reason" and "forgotten" look t
 
 ## Consumers
 
-**Fifteen repos consume `dist/hisab.cyr` today, SHA-locked**, read from each `cyrius.cyml` on
-2026-11-14. Every one is on hisab **3.4.1** and cyrius **6.7.18**; impetus, prakash and pravash take
-it as `scope = "test"`:
+**Sixteen repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2026-12-20. impetus,
+kana, prakash and pravash take it as `scope = "test"`:
 
 | hisab tag | cyrius pin | consumers |
 |---|---|---|
-| **3.4.1** | **6.7.18** | attn11, dhvani, garjan, ghurni, goonj, hoosh, impetus (test), kimiya, naad, nidhi, prakash (test), prani, pravash (test), svara, ushma |
+| **3.5.0** | **6.7.18** | dhvani, garjan, ghurni, goonj, naad, nidhi, prani, svara |
+| **3.5.0** | **6.7.24** | hoosh, kana (test) |
+| **3.4.1** | **6.7.18** | attn11, impetus (test), kimiya, prakash (test), pravash (test), ushma |
 
-Since the 2026-11-01 reading every direct consumer moved to 3.4.1 and 6.7.18. hoosh, impetus, kimiya,
-pravash and ushma are new. svara's `calc_monotone_cubic` call is now `calc_monotone_cubic_checked`
-(`svara/src/prosody.cyr:129`), so no consumer's own source calls a name 3.4.0 retired.
+kana is new since the 2026-11-14 reading. Fourteen of the sixteen pin 6.7.18, below 3.6.0's floor, so each moves its
+`cyrius` pin with its tag; hoosh and kana can take 3.6.0 as they stand. ⚠ **hoosh and kana run 3.5.0 on 6.7.24**, where a
+release before 3.6.0 drops a NaN in a ray's box or an SDF. No consumer's source calls a colour name 3.6.0 renamed
+(grepped 2026-12-20).
 
-The 3.4.2 work is these consumers' filings (issues, archived 2026-11-14):
-- **impetus** (H9) and **pravash**: the allocation scope and the `_into` value operations;
-- **pravash**: the DST plan (L6), `num_cg` (P1, L5) and the spatial hash into caller storage (P2, L4);
-- **ushma** (M0 probe 10, and pravash's resolve): the sakshi package warning.
+**Six more repos carry a copy through another dependency**, each compiling it under its own pin (read 2026-12-20 from each
+`lib/hisab.cyr` header):
 
-**Three more repos carry a copy transitively.** `cyrius deps` vendors it through another dependency,
-and each compiles it under its own pin (read 2026-11-14 from each `lib/hisab.cyr` header):
+| repo | hisab | cyrius pin |
+|---|---|---|
+| jalwa, shabda, shabdakosh, soorat | 3.5.0 | 6.7.18 |
+| jivanu | 3.4.1 | 6.7.18 |
+| tara | 3.4.1 | 6.7.21 |
 
-| repo | hisab | via | cyrius pin |
-|---|---|---|---|
-| jalwa | 2.11.2 | dhvani | 6.6.3 |
-| shabda | 3.4.1 | svara | 6.7.18 |
-| shabdakosh | 3.4.1 | svara | 6.7.18 |
+tara has the same exposure to the NaN reading as hoosh and kana. `ls ~/Repos/*/lib/hisab.cyr` lists all twenty-two;
+the `[deps.hisab]` grep finds only the sixteen direct ones.
 
-ranga no longer carries a copy. jalwa's is still the 2.11.2 that dhvani shipped before its move.
-`ls ~/Repos/*/lib/hisab.cyr` lists all eighteen; the `[deps.hisab]` grep finds only the fifteen direct
-ones.
+**Three ports begin on the 3.6.0 tag**, and nothing in hisab holds them any longer: hisab-mimamsa (H1 to H5 before its
+M0), brahmanda (the quadrature rule, checked by its plan's §5 step 0) and raasta (the f32 vectors before M1, the
+orientation sign before M4). sharira and pramana are Cyrius ports with no `[deps.hisab]`: each carries a transcription
+that 3.6.0 can replace (`src/vecmath.cyr`; `src/linalg.cyr`'s Jacobi and polynomial fit).
 
-⛔ **No hisab ≥ 3.1.0 compiles under cyrius 6.6.2** (goonj and attn11 pinned it until they moved to
-6.7.18). cycc 6.6.2 refuses `public struct` + `#derive` (`#derive(...) applies to a struct or an enum`),
-and the 3.5.0 bundle is refused the same way (measured 2026-11-14). Measured from a
-dir pinned to 6.6.2: the 3.1.0, 3.2.1, 3.2.2 and 3.3.0 bundles are refused, while the 3.0.1 bundle
-compiles. Under 6.6.3, 6.6.6, 6.6.10 and 6.6.12 the 3.3.0 bundle compiles and a consumer-shaped
-program runs correctly. `D146`
+**Not consumers** (read 2026-12-20): kiran, joshua and hisab-mimamsa have no `cyrius.cyml`; aethersafha is a Cyrius port
+and declares no `[deps.hisab]`; abaco's README calls hisab a sibling. `D162`
 
-⚠ **The pin matters to every consumer for four more reasons**, because a consumer compiles the
-bundle under its OWN cycc:
-- `m3_mul_vec3` keeps its hoisted z tail, because the natural form is silently wrong below 6.6.5.
-  Every direct consumer pins 6.7.18 since 2026-11-14, but jalwa, transitive through dhvani, pins
-  6.6.3 and compiles whatever bundle dhvani carries: 3.4.1 at its next resolve.
-  (`_cga_build_null_tbl`'s `if`-guard form went in 3.3.4: it guarded against a defect fixed in
-  6.6.3, below every pin that can compile a 3.x bundle.)
-- A zero produced by negation is −0 from **6.6.8** and +0 below. (3.4.0's exact matrix tiers set
-  their zero signs through the sign bit, the same on every pin; the m4 inverse's tier-1/2 formula
-  still negates.)
-- Since 3.3.4 a NaN spatial-hash coordinate goes into cell 0 on every pin (it followed `f64_to`
-  before: cell 0 from 6.6.8, i64::MIN below), and a query with a NaN centre or radius returns
-  nothing (3.3.3 returned every entry for a NaN radius). `D059`
-- `dual_pow` is within 1 ulp from **6.6.10**. Below that it takes the older ganita's `pow`: 137
-  ulp at 0.9^1024 on every pin from 6.6.3 to 6.6.9.
-- From **6.6.13** (ganita 1.2.11): `cx_arg`, `cx_ln` and `cx_powf` take the
-  C99 side of the branch cut for a −0 imaginary part, `atan2` of a NaN is NaN, and both-infinite
-  arguments give ±π/4 or ±3π/4 (were NaN). `sinh`/`cosh` moved too, so `cx_sin`, `cx_cos` and the
-  Lorentz builders change bits (hundreds of ulp near overflow and below 1; cosh is even bit for
-  bit). `f64_tan` exists only from 6.6.13 (ganita's); hisab retired its own in 3.3.4.
-- A consumer moving its pin to **6.6.13** or later must re-vendor `lib/math.cyr`: `f64_le`,
-  `f64_ge` and `f64_trunc` became compiler builtins and reserved names, and the old file is
-  refused ("reserved keyword"), loudly.
-- On **6.6.0–6.6.5** a block-bodied closure in a top-level `var` is miscompiled (fixed in 6.6.6),
-  so `autodiff.cyr`'s closure recipe must be built inside a fn there.
+⚠ A consumer still on 2.x code meets the `Result` break silently: a `Result` in *argument* position degrades to its tag,
+and `Ok` is 0 = `HSB_ERR_NONE`, so `assert_eq(f(...), HSB_ERR_NONE)` builds clean and tests nothing. Hand it
+`scripts/check-result-migration.sh`. `D147`
 
-All of these were measured on the 3.2.2 bundle from pinned dirs and re-measured unchanged on
-3.3.0's. The NaN cell was re-probed on the 3.3.1 bundle on 2026-09-30: an origin query returns the
-NaN-inserted point under 6.6.12 and does not under 6.6.6.
-
-⛔ **The remaining nine are still on 2.x, and the `Result` break fails silently.** A `Result` in
-*argument* position degrades to its tag, and the `Ok` tag is 0, which equals `HSB_ERR_NONE`. So
-`assert_eq(f(...), HSB_ERR_NONE)` **builds clean and tests nothing**. `D147`
-- Hand a migrating consumer `scripts/check-result-migration.sh`, which exists for exactly that
-  class and is mutation-proven.
-- The reached surface is small (**34 distinct public fns in 8 modules**, per the Boundary table
-  below), so each port is bounded.
-
-⛔ **impetus, kiran, joshua, hisab-mimamsa and kana are NOT consumers.** They have no
-`cyrius.cyml`; they are Rust repos needing a *port*, not a scheduling decision.
-- aethersafha IS a Cyrius port now (`cyrius = "6.6.11"`), but declares no `[deps.hisab]`.
-- abaco's README calls hisab a sibling, not a consumer (verified 2026-09-14).
-- The ten live pins were re-read on 2026-10-31. `D162`
-
-The table below is what these repos *would* use. It is kept because it is the planning surface,
-not a statement that anything is wired up. Capabilities it names that hisab lacks are demand-gated
-above.
+The table below is what these repos *would* use. It is kept because it is the planning surface, not a statement that
+anything is wired up. Capabilities it names that hisab lacks are demand-gated above.
 
 | Planned consumer | Domain | Surface it will use |
 |----------|--------|---------------------|
-| **impetus** | physics | GJK/EPA, MPR, PGS, sequential-impulse, inertia, spatial |
 | **kiran** | engine | projections, BVH, k-d tree, frustum (not in hisab) |
 | **joshua** | simulation | DOPRI45, BDF, symplectic, optimize |
 | **aethersafha** | compositor | projections, compositing, color |
 | **abaco** | expression eval | symbolic integrate/LaTeX/patterns, interval |
-| **hisab-mimamsa** | physics | tensors, Lie groups, diffgeo, CGA |
-| **kana** | quantum | tensors, Lie groups, complex LA (no complex eigen/SVD), spinors (not in hisab) |
+| **hisab-mimamsa** | physics | tensors, Lie groups, diffgeo, CGA, `num_rk4_steps` |
 
 **Known caveat, carried forward: the no-hit path costs more since 2.9.x.**
 - `gjk_intersect_3d` costs **+62% (box) / +57% (sphere)** on the no-hit path since 2.9.0, the

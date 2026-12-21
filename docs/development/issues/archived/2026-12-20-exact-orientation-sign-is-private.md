@@ -1,7 +1,6 @@
-# hisab decides 2D orientation exactly but keeps the function private, so a consumer can't ask which side of a line a point is on — open
+# hisab decides 2D orientation exactly but keeps the function private, so a consumer can't ask which side of a line a point is on — closed in 3.6.0
 
-**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (part 5, 2026-12-20): `orient2d_sign(ax, ay, bx, by, cx, cy)`. Archived with its paired run when 3.6.0 is
-cut; see the CHANGELOG's `[Unreleased]` Added section.
+**Status:** ✅ **CLOSED in 3.6.0** (2026-12-20). `orient2d_sign(ax, ay, bx, by, cx, cy)` is public, exact, on the caller's stack, with `Err(HSB_ERR_INVALID_INPUT)` for a non-finite coordinate.
 **Filed:** 2026-12-20, from the plan of raasta's Rust → Cyrius port.
 **Reporter:** raasta 2.0.0 port (upstream ledger L2; `raasta/docs/development/raasta-port-plan.md` §10).
 **Severity:** **Medium.** It gates raasta's navmesh milestone (M4), not its start. The maintainer, 2026-12-20, wants what raasta
@@ -92,3 +91,16 @@ A NaN or infinite coordinate needs a stated answer too. raasta refuses non-finit
 ## Meanwhile
 
 raasta has written no code yet. If it reaches its navmesh before this lands, it carries its own copy under `UPSTREAM(L2)`.
+
+## Closed in 3.6.0
+
+`orient2d_sign(ax, ay, bx, by, cx, cy)` is public, exact, on the caller's stack, with `Err(HSB_ERR_INVALID_INPUT)` for a non-finite coordinate. The CHANGELOG's 3.6.0 entry has the contract, the
+proof and the cost; `docs/guides/migration-3.6.md` says how to call it.
+
+**Paired run**, cyrius 6.7.24, x86_64, 2026-12-20: `2026-12-20-exact-orientation-sign-is-private-repro-3.6.0.cyr`, the same program
+against each release's bundle.
+
+| bundle | build | run |
+|---|---|---|
+| 3.5.0 | refused: undefined function 'orient2d_sign' | - |
+| 3.6.0 | 0 warnings | exits 0 |

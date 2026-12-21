@@ -1,6 +1,6 @@
 # Migrating to hisab 3.6.0
 
-> 3.6.0 moves hisab to the current toolchain. A consumer can see four things so far:
+> 3.6.0 moves hisab to the current toolchain. A consumer can see four things:
 >
 > - **The minimum toolchain is cyrius 6.7.23** (6.6.3 through 3.5.0): it takes `f32` as a return type.
 > - **Four colour functions are renamed** with a `hisab_` prefix, so hisab and ranga build in one program.

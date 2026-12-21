@@ -1,7 +1,6 @@
-# hisab 3.5 has no composite Gauss-Legendre rule: 1.4.0's `integral_gauss_legendre` has no Cyrius counterpart, and an integrand with parameters has to be a closure — open
+# hisab 3.5 has no composite Gauss-Legendre rule: 1.4.0's `integral_gauss_legendre` has no Cyrius counterpart, and an integrand with parameters has to be a closure — closed in 3.6.0
 
-**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (part 5, 2026-12-20): `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`. Archived with its paired run when 3.6.0 is
-cut; see the CHANGELOG's `[Unreleased]` Added section.
+**Status:** ✅ **CLOSED in 3.6.0** (2026-12-20). `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, 5 or 16 points, no heap, its order of operations documented.
 **Filed:** 2026-12-20, from the plan of brahmanda's Rust → Cyrius port.
 **Reporter:** brahmanda 2.0.0 port (upstream ledger L2; `brahmanda/docs/development/brahmanda-port-plan.md` §9).
 **Severity:** **Medium.** It gates brahmanda's port: the maintainer, 2026-12-20, keeps hisab as brahmanda's source of
@@ -84,3 +83,16 @@ changelog already reports fixed.
 ## Meanwhile
 
 Nothing is transcribed. brahmanda's port waits for the hisab release that has this.
+
+## Closed in 3.6.0
+
+`calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, 5 or 16 points, no heap, its order of operations documented. The CHANGELOG's 3.6.0 entry has the contract, the
+proof and the cost; `docs/guides/migration-3.6.md` says how to call it.
+
+**Paired run**, cyrius 6.7.24, x86_64, 2026-12-20: `2026-12-20-no-composite-gauss-legendre-with-a-context-repro-3.6.0.cyr`, the same program
+against each release's bundle.
+
+| bundle | build | run |
+|---|---|---|
+| 3.5.0 | refused: undefined function 'calc_integral_gauss_legendre' | - |
+| 3.6.0 | 0 warnings | exits 0 |

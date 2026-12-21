@@ -417,6 +417,18 @@ rejected `_` digit separators, so it skipped 35 of 145 declarations while printi
     non-public probes refused. 6.6.2 still refuses the bundle; 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12,
     6.6.13, 6.6.14, 6.6.20 and 6.7.9 run a cross-module consumer program, bit-identical except
     `cx_powf(·, ±Inf)` on 6.6.3 / 6.6.6.
+- **2026-12-20**: v3.6.0, toolchain 6.7.24 (ganita 1.5.1, sakshi 2.7.1), floor 6.7.23. The port gates and every open filing.
+  - **More storage is the caller's, and hisab cannot check its length**: the packed records (`HVec2f` to `HMat4d`), the
+    complex `_into` forms, `eigen_symmetric_tol` (`n^2` words of scratch) and `least_squares_poly` (8 n + 12 (degree + 1)).
+    Each length is in the function's comment, and `tests/modules_d.tcyr` pins it with a canary after the buffer.
+  - **No new process-global state**: every function added here is safe on several threads at once. `orient2d_sign` answers
+    from its own stack frame, where the predicate behind `delaunay_2d` shares two buffers.
+  - **NaN is not dropped on the new toolchain**: from 6.7.21 `f64_max` and `f64_min` return the other operand, so earlier
+    releases reported a hit on a box with a NaN corner. hisab's slab, SDF and interval code uses `hisab_max` / `hisab_min`.
+  - **Refusals instead of doubtful answers**: a polynomial fit double-double cannot certify, and a Jacobi whose budget
+    ran out, are errors.
+  - Suites **16808**, constants 614/614, public surface 944 declarations / 1170 probes, 1818 of 1818 non-public probes
+    refused. 6.7.22 refuses the bundle; 6.7.23 and 6.7.24 build a cross-module program with no warning, same output.
 - **2026-11-14**: v3.5.0, no toolchain move. The [3.5.0] rows: constants and conventions, and the
   answers that stood in for "no answer".
   - **Constants a consumer could write are gone**: the 23 `public var` constants (`GJK_MAX_ITER`,

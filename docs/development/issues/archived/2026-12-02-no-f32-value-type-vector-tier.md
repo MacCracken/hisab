@@ -1,10 +1,6 @@
-# hisab has no f32 value-type vector tier in glam's operation order, so every port of glam-based code carries its own — open
+# hisab has no f32 value-type vector tier in glam's operation order, so every port of glam-based code carries its own — closed in 3.6.0
 
-**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (2026-12-20), both asks: the f32 and f64 records, `HVec2f` / `HVec3f` and
-`HVec2d` / `HVec3d` in `src/vecval.cyr`, each result the nearest to its exact value (raasta's ask, met exactly); and glam
-0.29.3's scalar-path order in `src/vecglam.cyr`, Vec2 to Mat4 at f32 and f64, each function cited by glam file and line,
-f32 `slerp` on glam's polynomial and f64 on the true acos, the trigonometry correctly rounded (sharira's asks 1 to 4).
-Archived at the 3.6.0 close with its paired run.
+**Status:** ✅ **CLOSED in 3.6.0** (2026-12-20). both asks. `src/vecval.cyr` gives each result correctly rounded (`hvec2f_*` to `hvec3d_*`), `src/vecglam.cyr` glam 0.29.3's scalar-path order, Vec2 to Mat4, f32 and f64 (`glam_*`).
 **Filed:** 2026-12-02, from sharira's Rust → Cyrius port (port plan D16; ADR 006, "The glam scalar path and the vector
 layer"; conversion ledger L8, `sharira/docs/development/sharira-port-plan.md` §10).
 **Reporter:** sharira 2.0.0 port.
@@ -124,3 +120,16 @@ orientation's sign neither is enough: that is `2026-12-20-exact-orientation-sign
 
 **Since this was filed,** cyrius 6.7.23 made `f32` a return type, a constant's type and a literal's, so `dot`, `length` and the rest
 can be declared `: f32`. hisab 3.6.0's floor is 6.7.22, one release short of that.
+
+## Closed in 3.6.0
+
+Both asks. `src/vecval.cyr` gives each result correctly rounded (`hvec2f_*` to `hvec3d_*`), `src/vecglam.cyr` glam 0.29.3's scalar-path order, Vec2 to Mat4, f32 and f64 (`glam_*`). The CHANGELOG's 3.6.0 entry has the contract, the
+proof and the cost; `docs/guides/migration-3.6.md` says how to call it.
+
+**Paired run**, cyrius 6.7.24, x86_64, 2026-12-20: `2026-12-02-no-f32-value-type-vector-tier-repro-3.6.0.cyr`, the same program
+against each release's bundle.
+
+| bundle | build | run |
+|---|---|---|
+| 3.5.0 | refused: unknown type 'HVec3f' | - |
+| 3.6.0 | 0 warnings | exits 0 |

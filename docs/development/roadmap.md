@@ -31,19 +31,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16702** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2411, edge_cases 2040, abuse 2759.
-- Constant gate **571/571** (41 skipped), read exactly: hex enum members, function-local constants and
+- Suite **16774** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2483, edge_cases 2040, abuse 2759.
+- Constant gate **610/610** (55 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **729** declarations (887 gate probes; all 1692 non-public probes refused),
+- Public surface **942** declarations (1168 gate probes; all 1808 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **537** benchmarks.
-- **36** modules in `[lib]` (35 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 80,595 lines, 4,236,092 B; its sidecar names 9
+- **551** benchmarks.
+- **38** modules in `[lib]` (37 math modules and `heap.cyr`, the allocation scope), plus the
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,228 lines, 4,413,276 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (767 of 767); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (893 of 893); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -144,9 +144,9 @@ pramana and sharira carry transcriptions and convert when they can. tara waits f
 **The rows, in the order they are worked:**
 
 1. **Value-type vectors, f32 and f64** (API; sharira, raasta, and what soorat, impetus and pravash carry privately).
-   **The f32 and f64 records have landed** (`src/vecval.cyr`: `HVec2f` / `HVec3f` and `HVec2d` / `HVec3d`, each result
-   correctly rounded), all raasta's M1 needs. Left: glam 0.29.3's order for sharira (Vec2, Vec3, Quat, Mat3, Mat4, in
-   f32 and f64).
+   **Landed, both halves**: the f32 and f64 records (`src/vecval.cyr`: `HVec2f` / `HVec3f` and `HVec2d` / `HVec3d`, each
+   result correctly rounded), all raasta's M1 needs; and glam 0.29.3's order for sharira (`src/vecglam.cyr`: Vec2 to
+   Mat4, f32 and f64, `glam_*` names). Removed from here at the close.
    [`issues/2026-12-02-no-f32-value-type-vector-tier.md`](issues/2026-12-02-no-f32-value-type-vector-tier.md): packed
    records by pointer, results through out-pointers that may alias an input, no allocation. raasta needs `Vec2` first
    and each operation evaluated in f64 and rounded once; sharira needs glam 0.29.3's scalar order, quaternions and `Mat4`.
@@ -185,6 +185,11 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
   exact expansions of doubles inside the window instead of integers (the f32 tier's `_vv_grow` and midpoint test, with a
   midpoint as two doubles); fewer calls, arrays and stores on the certified paths (the f32 3-D dot did not move with the
   low-bits test). [measured: scratch ab runs of tests/hisab.bcyr, 6a-1 and 6a-2, idle, 2026-12-20]
+- **`vecglam.cyr`'s cost** *(no API; no answer moves)*: `glam_mat4f_from_rotation_translation` 54 ns, `slerp` 409, the
+  Euler conversions 289 and 296 at f32. sharira's filing quotes 25 ns for its own `from_rotation_translation`, on another
+  run and cyrius 6.7.18, so measure both side by side before sharira converts. Candidates: straight-line code for the
+  9-entry copy, slerp's four calls of the component kernel written out, and one shared reduction for its three sines.
+  [measured: scratch ab/run2.sh, idle, 2026-12-20]
 - **Two names shared with sankhya** (API): its bundle also defines `EPSILON_F64` and `f64_approx_eq`. No repository holds
   both bundles today. [measured: scan of 791 public names against the 6.7.24 stdlib and every sibling dist/, 2026-12-20]
 

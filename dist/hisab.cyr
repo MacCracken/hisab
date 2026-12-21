@@ -82902,3 +82902,2327 @@ public fn sym_default_rules() {
 
     return rules;
 }
+
+# --- vecglam.cyr ---
+
+# vecglam.cyr -- value-type vectors, quaternions and matrices in glam 0.29.3's operation order (3.6.0)
+# Usage: shipped inside dist/hisab.cyr; in-tree, include "src/vecglam.cyr" after src/vecval.cyr
+# Requires: vecval.cyr (the HVec2f / HVec3f / HVec2d / HVec3d records); ganita's correctly rounded trigonometry
+#
+# vecval.cyr's records give each result correctly rounded. This module gives the bits glam 0.29.3 gives, for a
+# port whose reference is a Rust program built on glam (sharira; impetus and pravash carry such layers too).
+# glam has no single order: on x86_64 its Quat, Vec4 and Mat4 are SSE2 types, aarch64 takes NEON, and the SIMD
+# paths sum in other orders. Every function here follows glam's PORTABLE SCALAR PATH, the one order that is
+# the same on every target, operation for operation: each cites the glam-0.29.3 source it transcribes
+# (`src/f32/...`, `src/f64/...`, `src/euler.rs`), and each f32 operation is one IEEE binary32 operation, each
+# f64 one binary64 operation, in the source's order. glam's f64 types come from the same templates as its f32
+# ones, and the two tiers here differ only where glam's do: `math::acos_approx` is DirectXMath's 7-degree
+# polynomial at f32 (`f32/math.rs:3`) and the true `acos(clamp(x, -1, 1))` at f64 (`f64/math.rs:116`), which
+# `slerp` calls. glam's transcendentals come from Rust's libm, whose bits vary with the platform; here each is
+# correctly rounded (ganita's `_cr` tier: sin_cos, sin, acos, atan2), as sharira's reference evaluates them.
+#
+# HVec4f / HQuatf hold four f32 (x, y, z, w; 16 bytes); HMat3f and HMat4f are glam's column-major matrices,
+# three HVec3f or four HVec4f columns x_axis .. w_axis (36 and 64 bytes), so element (row r, column c) is at
+# byte 4 * (c * rows + r); the d records hold f64, at twice those sizes. They are records, not handles: a
+# caller declares one (`var q: HQuatf;`) and passes its address. Every result goes through an out pointer the
+# caller owns or comes back as a scalar, nothing is allocated, and every input is read before any output is
+# written, so an out pointer may be an input.
+#
+# A Vec2 or Vec3 operation that is one IEEE operation per component (set, add, sub, mul, scale, div, neg,
+# perp, is_finite, truncate) gives the same bits in either order and keeps its one name, in vecval.cyr
+# (`hvec3f_add`). Only the operations whose order shows have names here: dot, perp_dot, cross, the lengths,
+# distances and normalizations of Vec2 and Vec3, and everything of Vec4, Quat, Mat3 and Mat4.
+#
+# NaN, as in vecval.cyr: a component computed by one operation per component (Vec4 add, sub, scale; Quat neg,
+# which glam defines as a product with -1) is NaN as the first NaN of its own operands, quieted; any other
+# computed result is NaN as the first NaN among the function's inputs, in parameter order, a record's
+# components in memory order, quieted. Where no input is NaN (Inf - Inf, 0 * Inf, sin of an infinity) it is
+# the quiet NaN 0x7FC00000 (f32) or 0x7FF8000000000000 (f64): the same bits on every target, where the default
+# NaN's sign differs between x86 (set) and aarch64. A component that is a copy of an input (set, from_cols,
+# col, truncate, a translation) keeps its bits exactly, and a negation (conjugate, inverse) flips the sign
+# bit, NaN included. A 0 operand gives NaN where a scalar is returned, NaN components and 0 from a function
+# with an out pointer; out = 0 returns 0.
+# Euler angles are glam's EulerRot::XYZ, the only order sharira uses.
+
+public struct HVec4f { x: f32; y: f32; z: f32; w: f32; }
+public struct HQuatf { x: f32; y: f32; z: f32; w: f32; }
+public struct HMat3f { x_axis: HVec3f; y_axis: HVec3f; z_axis: HVec3f; }
+public struct HMat4f { x_axis: HVec4f; y_axis: HVec4f; z_axis: HVec4f; w_axis: HVec4f; }
+
+enum _VgBits {
+    _VG_QNAN32 = 0x7FC00000;      # the f32 quiet NaN: bits
+    _VG_QUIET32 = 0x00400000;     # the f32 quiet bit: a mask
+    _VG_EXP32 = 0x7F800000;       # the f32 exponent field: a mask
+    _VG_ABS32 = 0x7FFFFFFF;       # the f32 magnitude: a mask
+    _VG_SIGN32 = 0x80000000;      # the f32 sign bit: a mask
+    _VG_MONE32 = 0xBF800000;      # -1.0f: bits
+}
+
+# ================================================================
+# f32: shared kernels
+# ================================================================
+
+# Internal: 1 when the f32 bits b are a NaN.
+fn _vg_isnan32(b) {
+    if ((b & _VG_ABS32) > _VG_EXP32) { return 1; }
+    return 0;
+}
+
+# Internal: the NaN an f32 result takes: the first NaN among the n components at p, then the m at q, then
+# the first k of the scalar bits s0, s1, s2, quieted; 0x7FC00000 where there is none.
+fn _vg_pick32(p, n, q, m, s0, s1, s2, k) {
+    for (var i = 0; i < n; i = i + 1) {
+        var b = load32(p + i * 4);
+        if (_vg_isnan32(b) == 1) { return b | _VG_QUIET32; }
+    }
+    for (var j = 0; j < m; j = j + 1) {
+        var c = load32(q + j * 4);
+        if (_vg_isnan32(c) == 1) { return c | _VG_QUIET32; }
+    }
+    if (k > 0 && _vg_isnan32(s0 & 0xFFFFFFFF) == 1) { return (s0 & 0xFFFFFFFF) | _VG_QUIET32; }
+    if (k > 1 && _vg_isnan32(s1 & 0xFFFFFFFF) == 1) { return (s1 & 0xFFFFFFFF) | _VG_QUIET32; }
+    if (k > 2 && _vg_isnan32(s2 & 0xFFFFFFFF) == 1) { return (s2 & 0xFFFFFFFF) | _VG_QUIET32; }
+    return _VG_QNAN32;
+}
+
+# Internal: every NaN among the n f32 components at p replaced by the bits nb; returns p.
+fn _vg_canon32(p, n, nb) {
+    for (var i = 0; i < n; i = i + 1) {
+        if (_vg_isnan32(load32(p + i * 4)) == 1) { store32(p + i * 4, nb); }
+    }
+    return p;
+}
+
+# Internal: an f32 return value from its bits.
+fn _vg_ret32(b): f32 {
+    var r: f32 = b;
+    return r;
+}
+
+# Internal: NaN into the n f32 components at out (a 0 operand's answer); returns 0.
+fn _vg_nanout32(out, n) {
+    for (var i = 0; i < n; i = i + 1) { store32(out + i * 4, _VG_QNAN32); }
+    return 0;
+}
+
+# Internal: 1 when the n f32 components at a are all finite.
+fn _vg_finite32(a, n) {
+    for (var i = 0; i < n; i = i + 1) { if ((load32(a + i * 4) & _VG_EXP32) == _VG_EXP32) { return 0; } }
+    return 1;
+}
+
+# Internal: sqrt of an f32, rounded once (the binary64 root of a binary32 value, rounded to binary32, is the
+# correctly rounded binary32 root: 53 >= 2 * 24 + 2). glam's `math::sqrt` (f32/math.rs:177).
+fn _vg_sqrt32(x: f32): f32 {
+    var r: f32 = f64_sqrt(x);
+    return r;
+}
+
+# Internal: glam's n-component dot in its order, ((a0 b0 + a1 b1) + a2 b2) + a3 b3, each operation in f32
+# (vec2.rs:166, vec3.rs:203, scalar/vec4.rs:222); for b = 0, a with itself, and for sub = 1, (a - b) with
+# itself (`distance_squared`: vec2.rs:429, vec3.rs:484, the difference first, vec3.rs:1473).
+fn _vg_dot32(a, b, n, sub): f32 {
+    var s: f32 = 0.0;
+    var c = b;
+    if (b == 0) { c = a; }
+    for (var i = 0; i < n; i = i + 1) {
+        var x: f32 = load32(a + i * 4);
+        var y: f32 = load32(c + i * 4);
+        if (sub == 1) {
+            x = x - y;
+            y = x;
+        }
+        var p: f32 = x * y;
+        if (i == 0) {
+            s = p;
+        } else {
+            s = s + p;
+        }
+    }
+    return s;
+}
+
+# Internal: a scalar f32 result r of a function reading the n components at a and the m at b: r, or its NaN
+# by the rule.
+fn _vg_out32(r: f32, a, n, b, m): f32 {
+    if (r != r) { return _vg_ret32(_vg_pick32(a, n, b, m, 0, 0, 0, 0)); }
+    return r;
+}
+
+# Internal: glam's normalizations of an n-component record (vec2.rs:466, 481, 499; vec3.rs:523, 538, 556;
+# scalar/vec4.rs:579): rcp = 1 / length (`length_recip`, f32::recip is 1 / x), then each component times rcp.
+# mode 0 (`normalize`) always writes a * rcp; mode 1 (`normalize_or_zero`) writes zeros and mode 2
+# (`try_normalize`) writes nothing unless rcp is finite and positive. Returns 1 when it wrote a * rcp.
+fn _vg_unit32(out, a, n, mode) {
+    var d: f32 = _vg_dot32(a, 0, n, 0);
+    var len: f32 = _vg_sqrt32(d);
+    var rcp: f32 = 1.0 / len;
+    var rb: i64 = rcp;
+    if (mode != 0) {
+        if ((rb & _VG_EXP32) == _VG_EXP32 || (rcp > 0.0) == 0) {
+            if (mode == 1) {
+                for (var z = 0; z < n; z = z + 1) { store32(out + z * 4, 0); }
+            }
+            return 0;
+        }
+    }
+    var r: i64[4];
+    var bad = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var x: f32 = load32(a + i * 4);
+        var y: f32 = x * rcp;
+        if (y != y) { bad = 1; }
+        store32(&r + i * 4, y);
+    }
+    var nb = 0;
+    if (bad == 1) { nb = _vg_pick32(a, n, 0, 0, 0, 0, 0, 0); }
+    for (var j = 0; j < n; j = j + 1) { store32(out + j * 4, load32(&r + j * 4)); }
+    if (bad == 1) { _vg_canon32(out, n, nb); }
+    return 1;
+}
+
+# Internal: a + b (op 0), a - b (op 1), or a * s (op 2, s the f32 bits of a scalar) into out, n components,
+# each one f32 operation, its NaN the first of its own operands, quieted; returns out.
+fn _vg_cw32(out, a, b, n, op, s) {
+    var r: i64[4];
+    var t: f32 = _vg_ret32(s & 0xFFFFFFFF);
+    for (var i = 0; i < n; i = i + 1) {
+        var xb = load32(a + i * 4);
+        var x: f32 = xb;
+        var yb = s & 0xFFFFFFFF;
+        var y: f32 = t;
+        if (op != 2) {
+            yb = load32(b + i * 4);
+            y = _vg_ret32(yb);
+        }
+        var v: f32 = x * y;
+        if (op == 0) { v = x + y; }
+        if (op == 1) { v = x - y; }
+        var vb: i64 = v;
+        vb = vb & 0xFFFFFFFF;
+        if (v != v) {
+            vb = _VG_QNAN32;
+            if (_vg_isnan32(yb) == 1) { vb = yb | _VG_QUIET32; }
+            if (_vg_isnan32(xb) == 1) { vb = xb | _VG_QUIET32; }
+        }
+        store32(&r + i * 4, vb);
+    }
+    for (var j = 0; j < n; j = j + 1) { store32(out + j * 4, load32(&r + j * 4)); }
+    return out;
+}
+
+# Internal: glam's `math::acos_approx` at f32 (f32/math.rs:3, DirectXMath's XMScalarAcos): a 7-degree
+# minimax polynomial in |v|, times sqrt(1 - |v|), mirrored for v < 0 (pi - result), each step in f32. The
+# coefficients are glam's decimal literals, each rounded once to the nearest f32 (0xBAA57A2C, 0x3BDA90C5,
+# 0x3C8BFC66, 0x3CFD10F8, 0x3D4D8392, 0x3DB63A9E, 0x3E5BBFCA, 0x3FC90FDA), and pi is f32's PI, 0x40490FDB.
+fn _vg_acos_approx32(v: f32): f32 {
+    var vb: i64 = v;
+    var ab = vb & _VG_ABS32;
+    var x: f32 = ab;
+    var omx: f32 = 1.0 - x;
+    if (omx < 0.0) { omx = 0.0; }
+    var root: f32 = _vg_sqrt32(omx);
+    var c0: f32 = -0.0012624911;
+    var c1: f32 = 0.00667009;
+    var c2: f32 = 0.017088126;
+    var c3: f32 = 0.03089188;
+    var c4: f32 = 0.050174303;
+    var c5: f32 = 0.08897899;
+    var c6: f32 = 0.2145988;
+    var c7: f32 = 1.5707963;
+    var res: f32 = c0 * x;
+    res = res + c1;
+    res = res * x;
+    res = res - c2;
+    res = res * x;
+    res = res + c3;
+    res = res * x;
+    res = res - c4;
+    res = res * x;
+    res = res + c5;
+    res = res * x;
+    res = res - c6;
+    res = res * x;
+    res = res + c7;
+    res = res * root;
+    if (v >= 0.0) { return res; }
+    var pi: f32 = 3.14159265358979323846;
+    var m: f32 = pi - res;
+    return m;
+}
+
+# ================================================================
+# f32: Vec2 (glam f32/vec2.rs)
+# ================================================================
+
+# a . b in glam's order, (ax bx) + (ay by), each operation in f32 (vec2.rs:166).
+public fn glam_vec2f_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, b, 2, 0), a, 2, b, 2);
+}
+
+# (ax by) - (ay bx) in f32 (vec2.rs:905, `perp_dot`).
+public fn glam_vec2f_perp_dot(a: *HVec2f, b: *HVec2f): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    var r: f32 = (a.x * b.y) - (a.y * b.x);
+    return _vg_out32(r, a, 2, b, 2);
+}
+
+# a . a in glam's order (vec2.rs:406, `length_squared`).
+public fn glam_vec2f_length_squared(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, 0, 2, 0), a, 2, 0, 0);
+}
+
+# sqrt(a . a), the root of the f32 dot (vec2.rs:396, `length`).
+public fn glam_vec2f_length(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_sqrt32(_vg_dot32(a, 0, 2, 0)), a, 2, 0, 0);
+}
+
+# 1 / length in f32 (vec2.rs:415, `length_recip`): +Inf for the zero vector.
+public fn glam_vec2f_length_recip(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    var len: f32 = _vg_sqrt32(_vg_dot32(a, 0, 2, 0));
+    var r: f32 = 1.0 / len;
+    return _vg_out32(r, a, 2, 0, 0);
+}
+
+# (a - b) . (a - b) in glam's order (vec2.rs:429, `distance_squared`).
+public fn glam_vec2f_distance_squared(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, b, 2, 1), a, 2, b, 2);
+}
+
+# |a - b|, the root of the f32 distance_squared (vec2.rs:422, `distance`).
+public fn glam_vec2f_distance(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_sqrt32(_vg_dot32(a, b, 2, 1)), a, 2, b, 2);
+}
+
+# a * (1 / |a|) into out, unchecked (vec2.rs:466, `normalize`): NaN components for the zero vector, as glam
+# gives with its assertion off. Returns out.
+public fn glam_vec2f_normalize(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 2); }
+    _vg_unit32(out, a, 2, 0);
+    return out;
+}
+
+# a * (1 / |a|) into out where 1 / |a| is finite and positive, else (+0, +0) (vec2.rs:516,
+# `normalize_or_zero`). Returns out.
+public fn glam_vec2f_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 2); }
+    _vg_unit32(out, a, 2, 1);
+    return out;
+}
+
+# a * (1 / |a|) into out, returning 1, where 1 / |a| is finite and positive; else 0 and out untouched
+# (vec2.rs:481, `try_normalize`).
+public fn glam_vec2f_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    return _vg_unit32(out, a, 2, 2);
+}
+
+# ================================================================
+# f32: Vec3 (glam f32/vec3.rs)
+# ================================================================
+
+# a . b in glam's order, ((ax bx) + (ay by)) + (az bz), each operation in f32 (vec3.rs:203).
+public fn glam_vec3f_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, b, 3, 0), a, 3, b, 3);
+}
+
+# a x b into out, glam's order (vec3.rs:217): (ay bz - by az, az bx - bz ax, ax by - bx ay), each operation
+# in f32. Returns out.
+public fn glam_vec3f_cross(out: *HVec3f, a: *HVec3f, b: *HVec3f) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout32(out, 3); }
+    var x: f32 = (a.y * b.z) - (b.y * a.z);
+    var y: f32 = (a.z * b.x) - (b.z * a.x);
+    var z: f32 = (a.x * b.y) - (b.x * a.y);
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z)) { nb = _vg_pick32(a, 3, b, 3, 0, 0, 0, 0); }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    if (nb != 0) { _vg_canon32(out, 3, nb); }
+    return out;
+}
+
+# a . a in glam's order (vec3.rs:461, `length_squared`).
+public fn glam_vec3f_length_squared(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, 0, 3, 0), a, 3, 0, 0);
+}
+
+# sqrt(a . a), the root of the f32 dot (vec3.rs:451, `length`).
+public fn glam_vec3f_length(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_sqrt32(_vg_dot32(a, 0, 3, 0)), a, 3, 0, 0);
+}
+
+# 1 / length in f32 (vec3.rs:470, `length_recip`): +Inf for the zero vector.
+public fn glam_vec3f_length_recip(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    var len: f32 = _vg_sqrt32(_vg_dot32(a, 0, 3, 0));
+    var r: f32 = 1.0 / len;
+    return _vg_out32(r, a, 3, 0, 0);
+}
+
+# (a - b) . (a - b) in glam's order (vec3.rs:484, `distance_squared`).
+public fn glam_vec3f_distance_squared(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, b, 3, 1), a, 3, b, 3);
+}
+
+# |a - b|, the root of the f32 distance_squared (vec3.rs:477, `distance`).
+public fn glam_vec3f_distance(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_sqrt32(_vg_dot32(a, b, 3, 1)), a, 3, b, 3);
+}
+
+# a * (1 / |a|) into out, unchecked (vec3.rs:523, `normalize`): NaN components for the zero vector. Returns
+# out.
+public fn glam_vec3f_normalize(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 3); }
+    _vg_unit32(out, a, 3, 0);
+    return out;
+}
+
+# a * (1 / |a|) into out where 1 / |a| is finite and positive, else (+0, +0, +0) (vec3.rs:573,
+# `normalize_or_zero`). Returns out.
+public fn glam_vec3f_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 3); }
+    _vg_unit32(out, a, 3, 1);
+    return out;
+}
+
+# a * (1 / |a|) into out, returning 1, where 1 / |a| is finite and positive; else 0 and out untouched
+# (vec3.rs:538, `try_normalize`).
+public fn glam_vec3f_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    return _vg_unit32(out, a, 3, 2);
+}
+
+# ================================================================
+# f32: Vec4 (glam f32/scalar/vec4.rs)
+# ================================================================
+
+# Writes (x, y, z, w) into the HVec4f out (`Vec4::new`); returns out (0 for out = 0).
+# [measured: tests/modules_d.tcyr, group "3.6.0: glam order, HVec4f, HQuatf, HMat3f, HMat4f"]
+public fn glam_vec4f_set(out: *HVec4f, x: f32, y: f32, z: f32, w: f32) {
+    if (out == 0) { return 0; }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    return out;
+}
+
+# a + b into out, each component one f32 addition (scalar/vec4.rs:1344); returns out.
+public fn glam_vec4f_add(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout32(out, 4); }
+    return _vg_cw32(out, a, b, 4, 0, 0);
+}
+
+# a - b into out, each component one f32 subtraction (scalar/vec4.rs:1489); returns out.
+public fn glam_vec4f_sub(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout32(out, 4); }
+    return _vg_cw32(out, a, b, 4, 1, 0);
+}
+
+# a * s into out, each component one f32 product (scalar/vec4.rs:1253); returns out.
+public fn glam_vec4f_scale(out, a, s: f32) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 4); }
+    var sb: i64 = s;
+    return _vg_cw32(out, a, 0, 4, 2, sb);
+}
+
+# a . b in glam's order, (((ax bx) + (ay by)) + (az bz)) + (aw bw), each operation in f32
+# (scalar/vec4.rs:222).
+public fn glam_vec4f_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, b, 4, 0), a, 4, b, 4);
+}
+
+# a . a in glam's order (scalar/vec4.rs:515, `length_squared`).
+public fn glam_vec4f_length_squared(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, 0, 4, 0), a, 4, 0, 0);
+}
+
+# sqrt(a . a), the root of the f32 dot (scalar/vec4.rs:505, `length`).
+public fn glam_vec4f_length(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_sqrt32(_vg_dot32(a, 0, 4, 0)), a, 4, 0, 0);
+}
+
+# 1 / length in f32 (scalar/vec4.rs:524, `length_recip`): +Inf for the zero vector.
+public fn glam_vec4f_length_recip(a): f32 {
+    if (a == 0) { return _vg_ret32(_VG_QNAN32); }
+    var len: f32 = _vg_sqrt32(_vg_dot32(a, 0, 4, 0));
+    var r: f32 = 1.0 / len;
+    return _vg_out32(r, a, 4, 0, 0);
+}
+
+# a * (1 / |a|) into out, unchecked (scalar/vec4.rs:579, `normalize`): NaN components for the zero vector.
+# Returns out.
+public fn glam_vec4f_normalize(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 4); }
+    _vg_unit32(out, a, 4, 0);
+    return out;
+}
+
+# 1 when all four components are finite, else 0 (scalar/vec4.rs:464; 0 for a = 0).
+public fn glam_vec4f_is_finite(a) {
+    if (a == 0) { return 0; }
+    return _vg_finite32(a, 4);
+}
+
+# (x, y, z) of a into the HVec3f out, bits as they are (scalar/vec4.rs:182, `truncate`); returns out.
+public fn glam_vec4f_truncate(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout32(out, 3); }
+    var x = load32(a);
+    var y = load32(a + 4);
+    var z = load32(a + 8);
+    store32(out, x);
+    store32(out + 4, y);
+    store32(out + 8, z);
+    return out;
+}
+
+# ================================================================
+# f32: Quat (glam f32/scalar/quat.rs)
+# ================================================================
+
+# Writes (x, y, z, w) into the HQuatf out (`Quat::from_xyzw`, quat.rs:65), unchecked; returns out.
+public fn glam_quatf_set(out: *HQuatf, x: f32, y: f32, z: f32, w: f32) {
+    if (out == 0) { return 0; }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    return out;
+}
+
+# The identity rotation (0, 0, 0, 1) into out (`Quat::IDENTITY`, quat.rs:47); returns out.
+public fn glam_quatf_identity(out: *HQuatf) {
+    if (out == 0) { return 0; }
+    out.x = 0.0;
+    out.y = 0.0;
+    out.z = 0.0;
+    out.w = 1.0;
+    return out;
+}
+
+# Internal: (s, c) = sin_cos(angle * 0.5) in f32, each correctly rounded, into o[0], o[1] as f32 bits (glam's
+# `math::sin_cos` on the f32 half angle, quat.rs:136-176).
+fn _vg_halfsc32(angle: f32, o) {
+    var h: f32 = angle * 0.5;
+    var s, c = ganita_f32_sincos_cr(h);
+    store64(o, s & 0xFFFFFFFF);
+    store64(o + 8, c & 0xFFFFFFFF);
+    return o;
+}
+
+# The rotation by angle (radians) about the unit axis into out (quat.rs:136, `from_axis_angle`): (s, c) =
+# sin_cos(angle * 0.5), then (axis * s, c). The axis is not checked. Returns out.
+public fn glam_quatf_from_axis_angle(out: *HQuatf, axis: *HVec3f, angle: f32) {
+    if (out == 0) { return 0; }
+    if (axis == 0) { return _vg_nanout32(out, 4); }
+    var sc: i64[2];
+    _vg_halfsc32(angle, &sc);
+    var s: f32 = load64(&sc);
+    var c: f32 = load64(&sc + 8);
+    var x: f32 = axis.x * s;
+    var y: f32 = axis.y * s;
+    var z: f32 = axis.z * s;
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z) | (c != c)) {
+        var ab: i64 = angle;
+        nb = _vg_pick32(axis, 3, 0, 0, ab, 0, 0, 1);
+    }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = c;
+    if (nb != 0) { _vg_canon32(out, 4, nb); }
+    return out;
+}
+
+# Internal: the rotation by angle about axis k (0 = x, 1 = y, 2 = z) into out (quat.rs:160, 168, 176):
+# s in component k, zeros in the other two, c in w.
+fn _vg_qaxis32(out, angle: f32, k) {
+    var sc: i64[2];
+    _vg_halfsc32(angle, &sc);
+    var s = load64(&sc);
+    var c = load64(&sc + 8);
+    if (_vg_isnan32(s) == 1 || _vg_isnan32(c) == 1) {
+        var ab: i64 = angle;
+        var nb = _vg_pick32(0, 0, 0, 0, ab, 0, 0, 1);
+        if (_vg_isnan32(s) == 1) { s = nb; }
+        if (_vg_isnan32(c) == 1) { c = nb; }
+    }
+    store32(out, 0);
+    store32(out + 4, 0);
+    store32(out + 8, 0);
+    store32(out + k * 4, s);
+    store32(out + 12, c);
+    return out;
+}
+
+# The rotation by angle (radians) about x into out (quat.rs:160, `from_rotation_x`); returns out.
+public fn glam_quatf_from_rotation_x(out, angle: f32) {
+    if (out == 0) { return 0; }
+    return _vg_qaxis32(out, angle, 0);
+}
+
+# The rotation by angle (radians) about y into out (quat.rs:168, `from_rotation_y`); returns out.
+public fn glam_quatf_from_rotation_y(out, angle: f32) {
+    if (out == 0) { return 0; }
+    return _vg_qaxis32(out, angle, 1);
+}
+
+# The rotation by angle (radians) about z into out (quat.rs:176, `from_rotation_z`); returns out.
+public fn glam_quatf_from_rotation_z(out, angle: f32) {
+    if (out == 0) { return 0; }
+    return _vg_qaxis32(out, angle, 2);
+}
+
+# The rotation by Euler angles x, y, z (radians, EulerRot::XYZ) into out: glam's `impl_quat_from_euler`
+# (euler.rs:277) for XYZ, i, j, k = x, y, z, parity even, not repeated, static frame. The y angle is
+# negated, the three half angles each give sin_cos, then cc = ci ch, cs = ci sh, sc = si ch, ss = si sh and
+# (cj sc - sj cs, (cj ss + sj cc) * -1, cj cs - sj sc, cj cc + sj ss), each operation in f32. Returns out.
+public fn glam_quatf_from_euler_xyz(out: *HQuatf, x: f32, y: f32, z: f32) {
+    if (out == 0) { return 0; }
+    var ny: f32 = -y;
+    var t: i64[6];
+    _vg_halfsc32(x, &t);
+    _vg_halfsc32(ny, &t + 16);
+    _vg_halfsc32(z, &t + 32);
+    var si: f32 = load64(&t);
+    var ci: f32 = load64(&t + 8);
+    var sj: f32 = load64(&t + 16);
+    var cj: f32 = load64(&t + 24);
+    var sh: f32 = load64(&t + 32);
+    var ch: f32 = load64(&t + 40);
+    var cc: f32 = ci * ch;
+    var cs: f32 = ci * sh;
+    var sc: f32 = si * ch;
+    var ss: f32 = si * sh;
+    var ai: f32 = (cj * sc) - (sj * cs);
+    var aj: f32 = ((cj * ss) + (sj * cc)) * -1.0;
+    var ak: f32 = (cj * cs) - (sj * sc);
+    var aw: f32 = (cj * cc) + (sj * ss);
+    var nb = 0;
+    if ((ai != ai) | (aj != aj) | (ak != ak) | (aw != aw)) {
+        var xb: i64 = x;
+        var yb: i64 = y;
+        var zb: i64 = z;
+        nb = _vg_pick32(0, 0, 0, 0, xb, yb, zb, 3);
+    }
+    out.x = ai;
+    out.y = aj;
+    out.z = ak;
+    out.w = aw;
+    if (nb != 0) { _vg_canon32(out, 4, nb); }
+    return out;
+}
+
+# Internal: glam's Mat3::from_quat products (mat3.rs:204; Mat4's quat_to_axes, scalar/mat4.rs:193, is the
+# same) for the HQuatf q, the nine entries column by column into the f32 bits r[0..9): x2 = x + x, ...,
+# xx = x x2, ..., then (1 - (yy + zz), xy + wz, xz - wy), (xy - wz, 1 - (xx + zz), yz + wx),
+# (xz + wy, yz - wx, 1 - (xx + yy)). Returns 1 when an entry is NaN.
+fn _vg_qmat32(q: *HQuatf, r) {
+    var x: f32 = q.x;
+    var y: f32 = q.y;
+    var z: f32 = q.z;
+    var w: f32 = q.w;
+    var x2: f32 = x + x;
+    var y2: f32 = y + y;
+    var z2: f32 = z + z;
+    var xx: f32 = x * x2;
+    var xy: f32 = x * y2;
+    var xz: f32 = x * z2;
+    var yy: f32 = y * y2;
+    var yz: f32 = y * z2;
+    var zz: f32 = z * z2;
+    var wx: f32 = w * x2;
+    var wy: f32 = w * y2;
+    var wz: f32 = w * z2;
+    var m0: f32 = 1.0 - (yy + zz);
+    var m1: f32 = xy + wz;
+    var m2: f32 = xz - wy;
+    var m3: f32 = xy - wz;
+    var m4: f32 = 1.0 - (xx + zz);
+    var m5: f32 = yz + wx;
+    var m6: f32 = xz + wy;
+    var m7: f32 = yz - wx;
+    var m8: f32 = 1.0 - (xx + yy);
+    store32(r, m0);
+    store32(r + 4, m1);
+    store32(r + 8, m2);
+    store32(r + 12, m3);
+    store32(r + 16, m4);
+    store32(r + 20, m5);
+    store32(r + 24, m6);
+    store32(r + 28, m7);
+    store32(r + 32, m8);
+    var bad = (m0 != m0) | (m1 != m1) | (m2 != m2) | (m3 != m3) | (m4 != m4);
+    return bad | (m5 != m5) | (m6 != m6) | (m7 != m7) | (m8 != m8);
+}
+
+# Internal: glam's Mat3::to_euler_angles for EulerRot::XYZ (euler.rs:351, not repeated, parity even, static
+# frame) on the nine f32 entries at m (column-major), into the HVec3f out: cy = sqrt(m00^2 + m01^2) over
+# column 0's row 0 and column 1's row 0 (`col(i)[i]`, `col(j)[i]`); above 16 EPSILON (2^-19),
+# (atan2(col2[1], col2[2]), atan2(-col2[0], cy), atan2(col1[0], col0[0])), else (atan2(-col1[2], col1[1]),
+# atan2(-col2[0], cy), 0); then all three negated. Each atan2 correctly rounded. The NaN rule reads the n
+# components at src.
+fn _vg_euler32(out, m, src, n) {
+    var c0x: f32 = load32(m);
+    var c1x: f32 = load32(m + 12);
+    var c1y: f32 = load32(m + 16);
+    var c1z: f32 = load32(m + 20);
+    var c2x: f32 = load32(m + 24);
+    var c2y: f32 = load32(m + 28);
+    var c2z: f32 = load32(m + 32);
+    var d: f32 = (c0x * c0x) + (c1x * c1x);
+    var cy: f32 = _vg_sqrt32(d);
+    var nc2x: f32 = -c2x;
+    var ex: f32 = 0.0;
+    var ey: f32 = 0.0;
+    var ez: f32 = 0.0;
+    var lim: f32 = 0.0000019073486328125;
+    if (cy > lim) {
+        ex = _vg_ret32(ganita_f32_atan2_cr(c2y, c2z));
+        ey = _vg_ret32(ganita_f32_atan2_cr(nc2x, cy));
+        ez = _vg_ret32(ganita_f32_atan2_cr(c1x, c0x));
+    } else {
+        var nc1z: f32 = -c1z;
+        ex = _vg_ret32(ganita_f32_atan2_cr(nc1z, c1y));
+        ey = _vg_ret32(ganita_f32_atan2_cr(nc2x, cy));
+    }
+    var rx: f32 = -ex;
+    var ry: f32 = -ey;
+    var rz: f32 = -ez;
+    var nb = 0;
+    if ((rx != rx) | (ry != ry) | (rz != rz)) { nb = _vg_pick32(src, n, 0, 0, 0, 0, 0, 0); }
+    store32(out, rx);
+    store32(out + 4, ry);
+    store32(out + 8, rz);
+    if (nb != 0) { _vg_canon32(out, 3, nb); }
+    return out;
+}
+
+# The Euler angles (x, y, z) of the rotation q, EulerRot::XYZ, into the HVec3f out (quat.rs:426, `to_euler`:
+# Mat3::from_quat, then Mat3's extraction, euler.rs:406). Returns out.
+public fn glam_quatf_to_euler_xyz(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout32(out, 3); }
+    var m: i64[5];
+    _vg_qmat32(q, &m);
+    return _vg_euler32(out, &m, q, 4);
+}
+
+# The rotation of the HMat3f m into out (quat.rs:267, `from_mat3`, through `from_rotation_axes`,
+# quat.rs:198, DirectXMath's XMQuaternionRotationMatrix): four branches on m22 and the diagonal sums, one
+# sqrt and a 0.5 / sqrt scale each, every operation in f32. m is not checked. Returns out.
+public fn glam_quatf_from_mat3(out: *HQuatf, m: *HMat3f) {
+    if (out == 0) { return 0; }
+    if (m == 0) { return _vg_nanout32(out, 4); }
+    var m00: f32 = m.x_axis.x;
+    var m01: f32 = m.x_axis.y;
+    var m02: f32 = m.x_axis.z;
+    var m10: f32 = m.y_axis.x;
+    var m11: f32 = m.y_axis.y;
+    var m12: f32 = m.y_axis.z;
+    var m20: f32 = m.z_axis.x;
+    var m21: f32 = m.z_axis.y;
+    var m22: f32 = m.z_axis.z;
+    var qx: f32 = 0.0;
+    var qy: f32 = 0.0;
+    var qz: f32 = 0.0;
+    var qw: f32 = 0.0;
+    if (m22 <= 0.0) {
+        var dif10: f32 = m11 - m00;
+        var omm22: f32 = 1.0 - m22;
+        if (dif10 <= 0.0) {
+            var four_xsq: f32 = omm22 - dif10;
+            var inv4x: f32 = 0.5 / _vg_sqrt32(four_xsq);
+            qx = four_xsq * inv4x;
+            qy = (m01 + m10) * inv4x;
+            qz = (m02 + m20) * inv4x;
+            qw = (m12 - m21) * inv4x;
+        } else {
+            var four_ysq: f32 = omm22 + dif10;
+            var inv4y: f32 = 0.5 / _vg_sqrt32(four_ysq);
+            qx = (m01 + m10) * inv4y;
+            qy = four_ysq * inv4y;
+            qz = (m12 + m21) * inv4y;
+            qw = (m20 - m02) * inv4y;
+        }
+    } else {
+        var sum10: f32 = m11 + m00;
+        var opm22: f32 = 1.0 + m22;
+        if (sum10 <= 0.0) {
+            var four_zsq: f32 = opm22 - sum10;
+            var inv4z: f32 = 0.5 / _vg_sqrt32(four_zsq);
+            qx = (m02 + m20) * inv4z;
+            qy = (m12 + m21) * inv4z;
+            qz = four_zsq * inv4z;
+            qw = (m01 - m10) * inv4z;
+        } else {
+            var four_wsq: f32 = opm22 + sum10;
+            var inv4w: f32 = 0.5 / _vg_sqrt32(four_wsq);
+            qx = (m12 - m21) * inv4w;
+            qy = (m20 - m02) * inv4w;
+            qz = (m01 - m10) * inv4w;
+            qw = four_wsq * inv4w;
+        }
+    }
+    var nb = 0;
+    if ((qx != qx) | (qy != qy) | (qz != qz) | (qw != qw)) { nb = _vg_pick32(m, 9, 0, 0, 0, 0, 0, 0); }
+    out.x = qx;
+    out.y = qy;
+    out.z = qz;
+    out.w = qw;
+    if (nb != 0) { _vg_canon32(out, 4, nb); }
+    return out;
+}
+
+# (-x, -y, -z, w) into out, sign bits flipped exactly, NaN included (quat.rs:448, `conjugate`); returns out.
+public fn glam_quatf_conjugate(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout32(out, 4); }
+    var x = load32(q);
+    var y = load32(q + 4);
+    var z = load32(q + 8);
+    var w = load32(q + 12);
+    store32(out, x ^ _VG_SIGN32);
+    store32(out + 4, y ^ _VG_SIGN32);
+    store32(out + 8, z ^ _VG_SIGN32);
+    store32(out + 12, w);
+    return out;
+}
+
+# The inverse of a unit quaternion, its conjugate (quat.rs:468, `inverse`; q is not checked); returns out.
+public fn glam_quatf_inverse(out, q) {
+    return glam_quatf_conjugate(out, q);
+}
+
+# -q into out, glam's `Neg` (quat.rs:883): q * -1.0, each component one f32 product (a sign flip, a NaN
+# quieted). Returns out.
+public fn glam_quatf_neg(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout32(out, 4); }
+    return _vg_cw32(out, q, 0, 4, 2, _VG_MONE32);
+}
+
+# a . b, Vec4's in glam's order (quat.rs:477).
+public fn glam_quatf_dot(a, b): f32 {
+    if (a == 0 || b == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(a, b, 4, 0), a, 4, b, 4);
+}
+
+# q . q, Vec4's (quat.rs:496, `length_squared`).
+public fn glam_quatf_length_squared(q): f32 {
+    if (q == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_dot32(q, 0, 4, 0), q, 4, 0, 0);
+}
+
+# |q|, Vec4's (quat.rs:485, `length`).
+public fn glam_quatf_length(q): f32 {
+    if (q == 0) { return _vg_ret32(_VG_QNAN32); }
+    return _vg_out32(_vg_sqrt32(_vg_dot32(q, 0, 4, 0)), q, 4, 0, 0);
+}
+
+# q * (1 / |q|) into out, Vec4's `normalize` (quat.rs:518), unchecked: NaN components for the zero
+# quaternion. Returns out.
+public fn glam_quatf_normalize(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout32(out, 4); }
+    _vg_unit32(out, q, 4, 0);
+    return out;
+}
+
+# 1 when all four components are finite, else 0 (quat.rs:526; 0 for q = 0).
+public fn glam_quatf_is_finite(q) {
+    if (q == 0) { return 0; }
+    return _vg_finite32(q, 4);
+}
+
+# The product a b into out, glam's order (quat.rs:718, `mul_quat`): (w0 x1 + x0 w1 + y0 z1 - z0 y1,
+# w0 y1 - x0 z1 + y0 w1 + z0 x1, w0 z1 + x0 y1 - y0 x1 + z0 w1, w0 w1 - x0 x1 - y0 y1 - z0 z1), each sum
+# from the left, each operation in f32. Returns out.
+public fn glam_quatf_mul_quat(out: *HQuatf, a: *HQuatf, b: *HQuatf) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout32(out, 4); }
+    var x0: f32 = a.x;
+    var y0: f32 = a.y;
+    var z0: f32 = a.z;
+    var w0: f32 = a.w;
+    var x1: f32 = b.x;
+    var y1: f32 = b.y;
+    var z1: f32 = b.z;
+    var w1: f32 = b.w;
+    var x: f32 = (((w0 * x1) + (x0 * w1)) + (y0 * z1)) - (z0 * y1);
+    var y: f32 = (((w0 * y1) - (x0 * z1)) + (y0 * w1)) + (z0 * x1);
+    var z: f32 = (((w0 * z1) + (x0 * y1)) - (y0 * x1)) + (z0 * w1);
+    var w: f32 = (((w0 * w1) - (x0 * x1)) - (y0 * y1)) - (z0 * z1);
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z) | (w != w)) { nb = _vg_pick32(a, 4, b, 4, 0, 0, 0, 0); }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    if (nb != 0) { _vg_canon32(out, 4, nb); }
+    return out;
+}
+
+# v rotated by the unit quaternion q into the HVec3f out, glam's order (quat.rs:697, `mul_vec3`): with
+# b = (x, y, z), v (w w - b.b) + b ((v.b) 2) + (b x v)(w 2), the dots and cross in Vec3's order, the three
+# terms summed from the left, each operation in f32. q is not checked. Returns out.
+public fn glam_quatf_mul_vec3(out: *HVec3f, q: *HQuatf, v: *HVec3f) {
+    if (out == 0) { return 0; }
+    if (q == 0 || v == 0) { return _vg_nanout32(out, 3); }
+    var bx: f32 = q.x;
+    var by: f32 = q.y;
+    var bz: f32 = q.z;
+    var w: f32 = q.w;
+    var vx: f32 = v.x;
+    var vy: f32 = v.y;
+    var vz: f32 = v.z;
+    var b2: f32 = ((bx * bx) + (by * by)) + (bz * bz);
+    var t1: f32 = (w * w) - b2;
+    var vb: f32 = ((vx * bx) + (vy * by)) + (vz * bz);
+    var t2: f32 = vb * 2.0;
+    var w2: f32 = w * 2.0;
+    var cx: f32 = (by * vz) - (vy * bz);
+    var cy: f32 = (bz * vx) - (vz * bx);
+    var cz: f32 = (bx * vy) - (vx * by);
+    var x: f32 = ((vx * t1) + (bx * t2)) + (cx * w2);
+    var y: f32 = ((vy * t1) + (by * t2)) + (cy * w2);
+    var z: f32 = ((vz * t1) + (bz * t2)) + (cz * w2);
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z)) { nb = _vg_pick32(q, 4, v, 3, 0, 0, 0, 0); }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    if (nb != 0) { _vg_canon32(out, 3, nb); }
+    return out;
+}
+
+# The spherical interpolation from a to end at s into out, glam's `slerp` (quat.rs:659): d = a . end; where
+# d < 0, end = end * -1 and d = -d; above 1 - EPSILON, `lerp_impl` (quat.rs:623), (a (1 - s) + end s)
+# normalized; else theta = acos_approx(d) (f32's polynomial, f32/math.rs:3), and
+# (a sin(theta (1 - s)) + end sin(theta s)) (1 / sin theta), each sin correctly rounded, each operation in
+# f32. a and end are not checked. Returns out.
+public fn glam_quatf_slerp(out, a, end, s: f32) {
+    if (out == 0) { return 0; }
+    if (a == 0 || end == 0) { return _vg_nanout32(out, 4); }
+    var sb: i64 = s;
+    var e: i64[2];
+    for (var i = 0; i < 4; i = i + 1) { store32(&e + i * 4, load32(end + i * 4)); }
+    var d: f32 = _vg_dot32(a, &e, 4, 0);
+    if (d < 0.0) {
+        _vg_cw32(&e, &e, 0, 4, 2, _VG_MONE32);
+        d = -d;
+    }
+    var r: i64[2];
+    var thr: f32 = 0.99999988079071044921875;
+    if (d > thr) {
+        var oms: f32 = 1.0 - s;
+        var t: i64[2];
+        _vg_cw32(&t, a, 0, 4, 2, oms);
+        _vg_cw32(&r, &e, 0, 4, 2, sb);
+        _vg_cw32(&r, &t, &r, 4, 0, 0);
+        _vg_unit32(&r, &r, 4, 0);
+    } else {
+        var theta: f32 = _vg_acos_approx32(d);
+        var oms2: f32 = 1.0 - s;
+        var t1: f32 = theta * oms2;
+        var t2: f32 = theta * s;
+        var scale1 = ganita_f32_sin_cr(t1) & 0xFFFFFFFF;
+        var scale2 = ganita_f32_sin_cr(t2) & 0xFFFFFFFF;
+        var ts: f32 = _vg_ret32(ganita_f32_sin_cr(theta) & 0xFFFFFFFF);
+        var inv: f32 = 1.0 / ts;
+        var u: i64[2];
+        _vg_cw32(&u, a, 0, 4, 2, scale1);
+        _vg_cw32(&r, &e, 0, 4, 2, scale2);
+        _vg_cw32(&r, &u, &r, 4, 0, 0);
+        _vg_cw32(&r, &r, 0, 4, 2, inv);
+    }
+    var bad = 0;
+    for (var j = 0; j < 4; j = j + 1) { if (_vg_isnan32(load32(&r + j * 4)) == 1) { bad = 1; } }
+    var nb = 0;
+    if (bad == 1) { nb = _vg_pick32(a, 4, end, 4, sb, 0, 0, 1); }
+    for (var k = 0; k < 4; k = k + 1) { store32(out + k * 4, load32(&r + k * 4)); }
+    if (bad == 1) { _vg_canon32(out, 4, nb); }
+    return out;
+}
+
+# ================================================================
+# f32: Mat3 (glam f32/mat3.rs), columns x_axis, y_axis, z_axis
+# ================================================================
+
+# The HMat3f with columns c0, c1, c2 into out, bits as they are (mat3.rs:86, `from_cols`); returns out.
+public fn glam_mat3f_from_cols(out, c0, c1, c2) {
+    if (out == 0) { return 0; }
+    if (c0 == 0 || c1 == 0 || c2 == 0) { return _vg_nanout32(out, 9); }
+    var t: i64[5];
+    for (var i = 0; i < 3; i = i + 1) {
+        store32(&t + i * 4, load32(c0 + i * 4));
+        store32(&t + 12 + i * 4, load32(c1 + i * 4));
+        store32(&t + 24 + i * 4, load32(c2 + i * 4));
+    }
+    for (var j = 0; j < 9; j = j + 1) { store32(out + j * 4, load32(&t + j * 4)); }
+    return out;
+}
+
+# The rotation matrix of the unit quaternion q into out (mat3.rs:204, `from_quat`), each operation in f32.
+# q is not checked. Returns out.
+public fn glam_mat3f_from_quat(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout32(out, 9); }
+    var t: i64[5];
+    var nb = 0;
+    if (_vg_qmat32(q, &t) != 0) { nb = _vg_pick32(q, 4, 0, 0, 0, 0, 0, 0); }
+    for (var j = 0; j < 9; j = j + 1) { store32(out + j * 4, load32(&t + j * 4)); }
+    if (nb != 0) { _vg_canon32(out, 9, nb); }
+    return out;
+}
+
+# The Euler angles (x, y, z) of the rotation matrix m, EulerRot::XYZ, into the HVec3f out (mat3.rs:271,
+# `to_euler`, euler.rs:351). m is not checked. Returns out.
+public fn glam_mat3f_to_euler_xyz(out, m) {
+    if (out == 0) { return 0; }
+    if (m == 0) { return _vg_nanout32(out, 3); }
+    return _vg_euler32(out, m, m, 9);
+}
+
+# Column i (0, 1, 2) of m into the HVec3f out, bits as they are (mat3.rs:427, `col`); returns out, or NaN
+# components and 0 for another i (where glam panics).
+public fn glam_mat3f_col(out, m, i) {
+    if (out == 0) { return 0; }
+    if (m == 0 || i < 0 || i > 2) { return _vg_nanout32(out, 3); }
+    var x = load32(m + i * 12);
+    var y = load32(m + i * 12 + 4);
+    var z = load32(m + i * 12 + 8);
+    store32(out, x);
+    store32(out + 4, y);
+    store32(out + 8, z);
+    return out;
+}
+
+# Internal: m v for the HMat3f m and the HVec3f v, glam's order (mat3.rs:554, `mul_vec3`): per row r,
+# (m[0][r] vx + m[1][r] vy) + m[2][r] vz, each operation in f32, into the f32 bits r[0..3); returns 1 when a
+# component is NaN.
+fn _vg_m3v32(m: *HMat3f, v: *HVec3f, r) {
+    var vx: f32 = v.x;
+    var vy: f32 = v.y;
+    var vz: f32 = v.z;
+    var x: f32 = ((m.x_axis.x * vx) + (m.y_axis.x * vy)) + (m.z_axis.x * vz);
+    var y: f32 = ((m.x_axis.y * vx) + (m.y_axis.y * vy)) + (m.z_axis.y * vz);
+    var z: f32 = ((m.x_axis.z * vx) + (m.y_axis.z * vy)) + (m.z_axis.z * vz);
+    store32(r, x);
+    store32(r + 4, y);
+    store32(r + 8, z);
+    return (x != x) | (y != y) | (z != z);
+}
+
+# m v into the HVec3f out, glam's order (mat3.rs:554, `mul_vec3`); returns out.
+public fn glam_mat3f_mul_vec3(out, m, v) {
+    if (out == 0) { return 0; }
+    if (m == 0 || v == 0) { return _vg_nanout32(out, 3); }
+    var r: i64[2];
+    var nb = 0;
+    if (_vg_m3v32(m, v, &r) != 0) { nb = _vg_pick32(m, 9, v, 3, 0, 0, 0, 0); }
+    for (var j = 0; j < 3; j = j + 1) { store32(out + j * 4, load32(&r + j * 4)); }
+    if (nb != 0) { _vg_canon32(out, 3, nb); }
+    return out;
+}
+
+# a b into out, glam's order (mat3.rs:571, `mul_mat3`): column j is a times column j of b (`mul_vec3`).
+# Returns out.
+public fn glam_mat3f_mul_mat3(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout32(out, 9); }
+    var r: i64[5];
+    var bad = 0;
+    for (var j = 0; j < 3; j = j + 1) { bad = bad | _vg_m3v32(a, b + j * 12, &r + j * 12); }
+    var nb = 0;
+    if (bad != 0) { nb = _vg_pick32(a, 9, b, 9, 0, 0, 0, 0); }
+    for (var k = 0; k < 9; k = k + 1) { store32(out + k * 4, load32(&r + k * 4)); }
+    if (nb != 0) { _vg_canon32(out, 9, nb); }
+    return out;
+}
+
+# ================================================================
+# f32: Mat4 (glam f32/scalar/mat4.rs), columns x_axis .. w_axis
+# ================================================================
+
+# The HMat4f with columns c0 .. c3 into out, bits as they are (scalar/mat4.rs:107, `from_cols`); returns out.
+public fn glam_mat4f_from_cols(out, c0, c1, c2, c3) {
+    if (out == 0) { return 0; }
+    if (c0 == 0 || c1 == 0 || c2 == 0 || c3 == 0) { return _vg_nanout32(out, 16); }
+    var t: i64[8];
+    for (var i = 0; i < 4; i = i + 1) {
+        store32(&t + i * 4, load32(c0 + i * 4));
+        store32(&t + 16 + i * 4, load32(c1 + i * 4));
+        store32(&t + 32 + i * 4, load32(c2 + i * 4));
+        store32(&t + 48 + i * 4, load32(c3 + i * 4));
+    }
+    for (var j = 0; j < 16; j = j + 1) { store32(out + j * 4, load32(&t + j * 4)); }
+    return out;
+}
+
+# The rigid transform rotating by the unit quaternion q then translating by the HVec3f t into out
+# (scalar/mat4.rs:247, `from_rotation_translation`): `quat_to_axes` (mat4.rs:193, Mat3::from_quat's products)
+# with 0 in each w, then (t, 1). q is not checked. Returns out.
+public fn glam_mat4f_from_rotation_translation(out, q, t) {
+    if (out == 0) { return 0; }
+    if (q == 0 || t == 0) { return _vg_nanout32(out, 16); }
+    var m: i64[5];
+    var bad = _vg_qmat32(q, &m);
+    var nb = 0;
+    if (bad != 0) { nb = _vg_pick32(q, 4, t, 3, 0, 0, 0, 0); }
+    var tx = load32(t);
+    var ty = load32(t + 4);
+    var tz = load32(t + 8);
+    for (var c = 0; c < 3; c = c + 1) {
+        for (var r = 0; r < 3; r = r + 1) { store32(out + c * 16 + r * 4, load32(&m + c * 12 + r * 4)); }
+        store32(out + c * 16 + 12, 0);
+        if (nb != 0) { _vg_canon32(out + c * 16, 3, nb); }
+    }
+    store32(out + 48, tx);
+    store32(out + 52, ty);
+    store32(out + 56, tz);
+    store32(out + 60, 0x3F800000);
+    return out;
+}
+
+# Column i (0 .. 3) of m into the HVec4f out, bits as they are (scalar/mat4.rs:542, `col`); returns out, or
+# NaN components and 0 for another i (where glam panics).
+public fn glam_mat4f_col(out, m, i) {
+    if (out == 0) { return 0; }
+    if (m == 0 || i < 0 || i > 3) { return _vg_nanout32(out, 4); }
+    var x = load32(m + i * 16);
+    var y = load32(m + i * 16 + 4);
+    var z = load32(m + i * 16 + 8);
+    var w = load32(m + i * 16 + 12);
+    store32(out, x);
+    store32(out + 4, y);
+    store32(out + 8, z);
+    store32(out + 12, w);
+    return out;
+}
+
+# Internal: m v for the HMat4f m and the HVec4f v, glam's order (scalar/mat4.rs:1126, `mul_vec4`): per row
+# r, ((m[0][r] vx + m[1][r] vy) + m[2][r] vz) + m[3][r] vw, each operation in f32, into the f32 bits
+# r[0..4); returns 1 when a component is NaN.
+fn _vg_m4v32(m: *HMat4f, v: *HVec4f, r) {
+    var vx: f32 = v.x;
+    var vy: f32 = v.y;
+    var vz: f32 = v.z;
+    var vw: f32 = v.w;
+    var x: f32 = (((m.x_axis.x * vx) + (m.y_axis.x * vy)) + (m.z_axis.x * vz)) + (m.w_axis.x * vw);
+    var y: f32 = (((m.x_axis.y * vx) + (m.y_axis.y * vy)) + (m.z_axis.y * vz)) + (m.w_axis.y * vw);
+    var z: f32 = (((m.x_axis.z * vx) + (m.y_axis.z * vy)) + (m.z_axis.z * vz)) + (m.w_axis.z * vw);
+    var w: f32 = (((m.x_axis.w * vx) + (m.y_axis.w * vy)) + (m.z_axis.w * vz)) + (m.w_axis.w * vw);
+    store32(r, x);
+    store32(r + 4, y);
+    store32(r + 8, z);
+    store32(r + 12, w);
+    return (x != x) | (y != y) | (z != z) | (w != w);
+}
+
+# m v into the HVec4f out, glam's order (scalar/mat4.rs:1126, `mul_vec4`); returns out.
+public fn glam_mat4f_mul_vec4(out, m, v) {
+    if (out == 0) { return 0; }
+    if (m == 0 || v == 0) { return _vg_nanout32(out, 4); }
+    var r: i64[2];
+    var nb = 0;
+    if (_vg_m4v32(m, v, &r) != 0) { nb = _vg_pick32(m, 16, v, 4, 0, 0, 0, 0); }
+    for (var j = 0; j < 4; j = j + 1) { store32(out + j * 4, load32(&r + j * 4)); }
+    if (nb != 0) { _vg_canon32(out, 4, nb); }
+    return out;
+}
+
+# a b into out, glam's order (scalar/mat4.rs:1137, `mul_mat4`): column j is a times column j of b
+# (`mul_vec4`). Returns out.
+public fn glam_mat4f_mul_mat4(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout32(out, 16); }
+    var r: i64[8];
+    var bad = 0;
+    for (var j = 0; j < 4; j = j + 1) { bad = bad | _vg_m4v32(a, b + j * 16, &r + j * 16); }
+    var nb = 0;
+    if (bad != 0) { nb = _vg_pick32(a, 16, b, 16, 0, 0, 0, 0); }
+    for (var k = 0; k < 16; k = k + 1) { store32(out + k * 4, load32(&r + k * 4)); }
+    if (nb != 0) { _vg_canon32(out, 16, nb); }
+    return out;
+}
+
+# The point p transformed by m into the HVec3f out, glam's order (scalar/mat4.rs:1064, `transform_point3`):
+# per row r, ((m[0][r] px + m[1][r] py) + m[2][r] pz) + m[3][r], each operation in f32 (glam adds each term
+# on the left of the running sum, `y_axis * y + res`; IEEE addition commutes). m's last row is not checked.
+# Returns out.
+public fn glam_mat4f_transform_point3(out, m: *HMat4f, p: *HVec3f) {
+    if (out == 0) { return 0; }
+    if (m == 0 || p == 0) { return _vg_nanout32(out, 3); }
+    var px: f32 = p.x;
+    var py: f32 = p.y;
+    var pz: f32 = p.z;
+    var x: f32 = (((m.x_axis.x * px) + (m.y_axis.x * py)) + (m.z_axis.x * pz)) + m.w_axis.x;
+    var y: f32 = (((m.x_axis.y * px) + (m.y_axis.y * py)) + (m.z_axis.y * pz)) + m.w_axis.y;
+    var z: f32 = (((m.x_axis.z * px) + (m.y_axis.z * py)) + (m.z_axis.z * pz)) + m.w_axis.z;
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z)) { nb = _vg_pick32(m, 16, p, 3, 0, 0, 0, 0); }
+    store32(out, x);
+    store32(out + 4, y);
+    store32(out + 8, z);
+    if (nb != 0) { _vg_canon32(out, 3, nb); }
+    return out;
+}
+
+# ================================================================
+# f64 records: HVec4d, HQuatd, HMat3d, HMat4d (glam's DVec4, DQuat, DMat3, DMat4)
+# ================================================================
+# The f64 tier, from glam's src/f64/ files: the same templates as the f32 tier's, cited at their own lines,
+# each operation one binary64 operation. Only `math::acos_approx` differs from the f32 tier, as glam's does.
+
+public struct HVec4d { x: f64; y: f64; z: f64; w: f64; }
+public struct HQuatd { x: f64; y: f64; z: f64; w: f64; }
+public struct HMat3d { x_axis: HVec3d; y_axis: HVec3d; z_axis: HVec3d; }
+public struct HMat4d { x_axis: HVec4d; y_axis: HVec4d; z_axis: HVec4d; w_axis: HVec4d; }
+
+enum _VgBits64 {
+    _VG_QNAN64 = 0x7FF8_0000_0000_0000;   # the f64 quiet NaN: bits, not a value to compute with
+    _VG_QUIET64 = 0x0008_0000_0000_0000;  # the f64 quiet bit: a mask, not a value
+    _VG_EXP64 = 0x7FF0_0000_0000_0000;    # +Infinity
+    _VG_ABS64 = 0x7FFF_FFFF_FFFF_FFFF;    # the f64 magnitude: a mask, not a value
+    _VG_SIGN64 = 0x8000_0000_0000_0000;   # the f64 sign bit: a mask, not a value
+    _VG_ONE64 = 0x3FF0_0000_0000_0000;    # 1.0
+    _VG_MONE64 = 0xBFF0_0000_0000_0000;   # -1.0
+    _VG_2PM48 = 0x3CF0_0000_0000_0000;    # 2^-48
+    _VG_1MEPS64 = 0x3FEF_FFFF_FFFF_FFFE;  # 1 - 2^-52
+}
+
+# ================================================================
+# f64: shared kernels
+# ================================================================
+
+# Internal: 1 when the f64 bits b are a NaN.
+fn _vg_isnan64(b) {
+    if ((b & _VG_ABS64) > _VG_EXP64) { return 1; }
+    return 0;
+}
+
+# Internal: the NaN an f64 result takes: the first NaN among the n components at p, then the m at q, then
+# the first k of the scalar bits s0, s1, s2, quieted; 0x7FF8000000000000 where there is none.
+fn _vg_pick64(p, n, q, m, s0, s1, s2, k) {
+    for (var i = 0; i < n; i = i + 1) {
+        var b = load64(p + i * 8);
+        if (_vg_isnan64(b) == 1) { return b | _VG_QUIET64; }
+    }
+    for (var j = 0; j < m; j = j + 1) {
+        var c = load64(q + j * 8);
+        if (_vg_isnan64(c) == 1) { return c | _VG_QUIET64; }
+    }
+    if (k > 0 && _vg_isnan64(s0) == 1) { return s0 | _VG_QUIET64; }
+    if (k > 1 && _vg_isnan64(s1) == 1) { return s1 | _VG_QUIET64; }
+    if (k > 2 && _vg_isnan64(s2) == 1) { return s2 | _VG_QUIET64; }
+    return _VG_QNAN64;
+}
+
+# Internal: every NaN among the n f64 components at p replaced by the bits nb; returns p.
+fn _vg_canon64(p, n, nb) {
+    for (var i = 0; i < n; i = i + 1) {
+        if (_vg_isnan64(load64(p + i * 8)) == 1) { store64(p + i * 8, nb); }
+    }
+    return p;
+}
+
+# Internal: an f64 return value from its bits.
+fn _vg_ret64(b): f64 {
+    var r: f64 = b;
+    return r;
+}
+
+# Internal: NaN into the n f64 components at out (a 0 operand's answer); returns 0.
+fn _vg_nanout64(out, n) {
+    for (var i = 0; i < n; i = i + 1) { store64(out + i * 8, _VG_QNAN64); }
+    return 0;
+}
+
+# Internal: 1 when the n f64 components at a are all finite.
+fn _vg_finite64(a, n) {
+    for (var i = 0; i < n; i = i + 1) { if ((load64(a + i * 8) & _VG_EXP64) == _VG_EXP64) { return 0; } }
+    return 1;
+}
+
+# Internal: sqrt of an f64, the IEEE binary64 root. glam's `math::sqrt` (f64/math.rs:141).
+fn _vg_sqrt64(x: f64): f64 {
+    var r: f64 = f64_sqrt(x);
+    return r;
+}
+
+# Internal: glam's n-component dot in its order, ((a0 b0 + a1 b1) + a2 b2) + a3 b3, each operation in f64
+# (dvec2.rs:166, dvec3.rs:203, dvec4.rs:211); for b = 0, a with itself, and for sub = 1, (a - b) with
+# itself (`distance_squared`: dvec2.rs:429, dvec3.rs:484, the difference first, dvec3.rs:1480).
+fn _vg_dot64(a, b, n, sub): f64 {
+    var s: f64 = 0.0;
+    var c = b;
+    if (b == 0) { c = a; }
+    for (var i = 0; i < n; i = i + 1) {
+        var x: f64 = load64(a + i * 8);
+        var y: f64 = load64(c + i * 8);
+        if (sub == 1) {
+            x = x - y;
+            y = x;
+        }
+        var p: f64 = x * y;
+        if (i == 0) {
+            s = p;
+        } else {
+            s = s + p;
+        }
+    }
+    return s;
+}
+
+# Internal: a scalar f64 result r of a function reading the n components at a and the m at b: r, or its NaN
+# by the rule.
+fn _vg_out64(r: f64, a, n, b, m): f64 {
+    if (r != r) { return _vg_ret64(_vg_pick64(a, n, b, m, 0, 0, 0, 0)); }
+    return r;
+}
+
+# Internal: glam's normalizations of an n-component record (dvec2.rs:466, 481, 499; dvec3.rs:523, 538, 556;
+# dvec4.rs:568): rcp = 1 / length (`length_recip`, f64::recip is 1 / x), then each component times rcp.
+# mode 0 (`normalize`) always writes a * rcp; mode 1 (`normalize_or_zero`) writes zeros and mode 2
+# (`try_normalize`) writes nothing unless rcp is finite and positive. Returns 1 when it wrote a * rcp.
+fn _vg_unit64(out, a, n, mode) {
+    var d: f64 = _vg_dot64(a, 0, n, 0);
+    var len: f64 = _vg_sqrt64(d);
+    var rcp: f64 = 1.0 / len;
+    var rb: i64 = rcp;
+    if (mode != 0) {
+        if ((rb & _VG_EXP64) == _VG_EXP64 || (rcp > 0.0) == 0) {
+            if (mode == 1) {
+                for (var z = 0; z < n; z = z + 1) { store64(out + z * 8, 0); }
+            }
+            return 0;
+        }
+    }
+    var r: i64[4];
+    var bad = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var x: f64 = load64(a + i * 8);
+        var y: f64 = x * rcp;
+        if (y != y) { bad = 1; }
+        store64(&r + i * 8, y);
+    }
+    var nb = 0;
+    if (bad == 1) { nb = _vg_pick64(a, n, 0, 0, 0, 0, 0, 0); }
+    for (var j = 0; j < n; j = j + 1) { store64(out + j * 8, load64(&r + j * 8)); }
+    if (bad == 1) { _vg_canon64(out, n, nb); }
+    return 1;
+}
+
+# Internal: a + b (op 0), a - b (op 1), or a * s (op 2, s the f64 bits of a scalar) into out, n components,
+# each one f64 operation, its NaN the first of its own operands, quieted; returns out.
+fn _vg_cw64(out, a, b, n, op, s) {
+    var r: i64[4];
+    var t: f64 = _vg_ret64(s);
+    for (var i = 0; i < n; i = i + 1) {
+        var xb = load64(a + i * 8);
+        var x: f64 = xb;
+        var yb = s;
+        var y: f64 = t;
+        if (op != 2) {
+            yb = load64(b + i * 8);
+            y = _vg_ret64(yb);
+        }
+        var v: f64 = x * y;
+        if (op == 0) { v = x + y; }
+        if (op == 1) { v = x - y; }
+        var vb: i64 = v;
+        if (v != v) {
+            vb = _VG_QNAN64;
+            if (_vg_isnan64(yb) == 1) { vb = yb | _VG_QUIET64; }
+            if (_vg_isnan64(xb) == 1) { vb = xb | _VG_QUIET64; }
+        }
+        store64(&r + i * 8, vb);
+    }
+    for (var j = 0; j < n; j = j + 1) { store64(out + j * 8, load64(&r + j * 8)); }
+    return out;
+}
+
+# Internal: glam's `math::acos_approx` at f64 (f64/math.rs:116): acos(clamp(v, -1, 1)), the true arc cosine,
+# correctly rounded (ganita). A NaN passes the clamp, as Rust's `f64::clamp` passes it, and gives NaN.
+fn _vg_acos_approx64(v: f64): f64 {
+    var c: f64 = v;
+    if (c < -1.0) { c = -1.0; }
+    if (c > 1.0) { c = 1.0; }
+    var r: f64 = ganita_f64_acos_cr(c);
+    return r;
+}
+
+# ================================================================
+# f64: Vec2 (glam f64/vec2.rs)
+# ================================================================
+
+# a . b in glam's order, (ax bx) + (ay by), each operation in f64 (dvec2.rs:166).
+public fn glam_vec2d_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, b, 2, 0), a, 2, b, 2);
+}
+
+# (ax by) - (ay bx) in f64 (dvec2.rs:905, `perp_dot`).
+public fn glam_vec2d_perp_dot(a: *HVec2d, b: *HVec2d): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    var r: f64 = (a.x * b.y) - (a.y * b.x);
+    return _vg_out64(r, a, 2, b, 2);
+}
+
+# a . a in glam's order (dvec2.rs:406, `length_squared`).
+public fn glam_vec2d_length_squared(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, 0, 2, 0), a, 2, 0, 0);
+}
+
+# sqrt(a . a), the root of the f64 dot (dvec2.rs:396, `length`).
+public fn glam_vec2d_length(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_sqrt64(_vg_dot64(a, 0, 2, 0)), a, 2, 0, 0);
+}
+
+# 1 / length in f64 (dvec2.rs:415, `length_recip`): +Inf for the zero vector.
+public fn glam_vec2d_length_recip(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    var len: f64 = _vg_sqrt64(_vg_dot64(a, 0, 2, 0));
+    var r: f64 = 1.0 / len;
+    return _vg_out64(r, a, 2, 0, 0);
+}
+
+# (a - b) . (a - b) in glam's order (dvec2.rs:429, `distance_squared`).
+public fn glam_vec2d_distance_squared(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, b, 2, 1), a, 2, b, 2);
+}
+
+# |a - b|, the root of the f64 distance_squared (dvec2.rs:422, `distance`).
+public fn glam_vec2d_distance(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_sqrt64(_vg_dot64(a, b, 2, 1)), a, 2, b, 2);
+}
+
+# a * (1 / |a|) into out, unchecked (dvec2.rs:466, `normalize`): NaN components for the zero vector, as glam
+# gives with its assertion off. Returns out.
+public fn glam_vec2d_normalize(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 2); }
+    _vg_unit64(out, a, 2, 0);
+    return out;
+}
+
+# a * (1 / |a|) into out where 1 / |a| is finite and positive, else (+0, +0) (dvec2.rs:516,
+# `normalize_or_zero`). Returns out.
+public fn glam_vec2d_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 2); }
+    _vg_unit64(out, a, 2, 1);
+    return out;
+}
+
+# a * (1 / |a|) into out, returning 1, where 1 / |a| is finite and positive; else 0 and out untouched
+# (dvec2.rs:481, `try_normalize`).
+public fn glam_vec2d_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    return _vg_unit64(out, a, 2, 2);
+}
+
+# ================================================================
+# f64: Vec3 (glam f64/vec3.rs)
+# ================================================================
+
+# a . b in glam's order, ((ax bx) + (ay by)) + (az bz), each operation in f64 (dvec3.rs:203).
+public fn glam_vec3d_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, b, 3, 0), a, 3, b, 3);
+}
+
+# a x b into out, glam's order (dvec3.rs:217): (ay bz - by az, az bx - bz ax, ax by - bx ay), each operation
+# in f64. Returns out.
+public fn glam_vec3d_cross(out: *HVec3d, a: *HVec3d, b: *HVec3d) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout64(out, 3); }
+    var x: f64 = (a.y * b.z) - (b.y * a.z);
+    var y: f64 = (a.z * b.x) - (b.z * a.x);
+    var z: f64 = (a.x * b.y) - (b.x * a.y);
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z)) { nb = _vg_pick64(a, 3, b, 3, 0, 0, 0, 0); }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    if (nb != 0) { _vg_canon64(out, 3, nb); }
+    return out;
+}
+
+# a . a in glam's order (dvec3.rs:461, `length_squared`).
+public fn glam_vec3d_length_squared(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, 0, 3, 0), a, 3, 0, 0);
+}
+
+# sqrt(a . a), the root of the f64 dot (dvec3.rs:451, `length`).
+public fn glam_vec3d_length(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_sqrt64(_vg_dot64(a, 0, 3, 0)), a, 3, 0, 0);
+}
+
+# 1 / length in f64 (dvec3.rs:470, `length_recip`): +Inf for the zero vector.
+public fn glam_vec3d_length_recip(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    var len: f64 = _vg_sqrt64(_vg_dot64(a, 0, 3, 0));
+    var r: f64 = 1.0 / len;
+    return _vg_out64(r, a, 3, 0, 0);
+}
+
+# (a - b) . (a - b) in glam's order (dvec3.rs:484, `distance_squared`).
+public fn glam_vec3d_distance_squared(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, b, 3, 1), a, 3, b, 3);
+}
+
+# |a - b|, the root of the f64 distance_squared (dvec3.rs:477, `distance`).
+public fn glam_vec3d_distance(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_sqrt64(_vg_dot64(a, b, 3, 1)), a, 3, b, 3);
+}
+
+# a * (1 / |a|) into out, unchecked (dvec3.rs:523, `normalize`): NaN components for the zero vector. Returns
+# out.
+public fn glam_vec3d_normalize(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 3); }
+    _vg_unit64(out, a, 3, 0);
+    return out;
+}
+
+# a * (1 / |a|) into out where 1 / |a| is finite and positive, else (+0, +0, +0) (dvec3.rs:573,
+# `normalize_or_zero`). Returns out.
+public fn glam_vec3d_normalize_or_zero(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 3); }
+    _vg_unit64(out, a, 3, 1);
+    return out;
+}
+
+# a * (1 / |a|) into out, returning 1, where 1 / |a| is finite and positive; else 0 and out untouched
+# (dvec3.rs:538, `try_normalize`).
+public fn glam_vec3d_try_normalize(out, a) {
+    if (out == 0 || a == 0) { return 0; }
+    return _vg_unit64(out, a, 3, 2);
+}
+
+# ================================================================
+# f64: Vec4 (glam f64/scalar/vec4.rs)
+# ================================================================
+
+# Writes (x, y, z, w) into the HVec4d out (`Vec4::new`); returns out (0 for out = 0).
+# [measured: tests/modules_d.tcyr, group "3.6.0: glam order, HVec4d, HQuatd, HMat3d, HMat4d"]
+public fn glam_vec4d_set(out: *HVec4d, x: f64, y: f64, z: f64, w: f64) {
+    if (out == 0) { return 0; }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    return out;
+}
+
+# a + b into out, each component one f64 addition (dvec4.rs:1333); returns out.
+public fn glam_vec4d_add(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout64(out, 4); }
+    return _vg_cw64(out, a, b, 4, 0, 0);
+}
+
+# a - b into out, each component one f64 subtraction (dvec4.rs:1478); returns out.
+public fn glam_vec4d_sub(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout64(out, 4); }
+    return _vg_cw64(out, a, b, 4, 1, 0);
+}
+
+# a * s into out, each component one f64 product (dvec4.rs:1242); returns out.
+public fn glam_vec4d_scale(out, a, s: f64) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 4); }
+    var sb: i64 = s;
+    return _vg_cw64(out, a, 0, 4, 2, sb);
+}
+
+# a . b in glam's order, (((ax bx) + (ay by)) + (az bz)) + (aw bw), each operation in f64
+# (dvec4.rs:211).
+public fn glam_vec4d_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, b, 4, 0), a, 4, b, 4);
+}
+
+# a . a in glam's order (dvec4.rs:504, `length_squared`).
+public fn glam_vec4d_length_squared(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, 0, 4, 0), a, 4, 0, 0);
+}
+
+# sqrt(a . a), the root of the f64 dot (dvec4.rs:494, `length`).
+public fn glam_vec4d_length(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_sqrt64(_vg_dot64(a, 0, 4, 0)), a, 4, 0, 0);
+}
+
+# 1 / length in f64 (dvec4.rs:513, `length_recip`): +Inf for the zero vector.
+public fn glam_vec4d_length_recip(a): f64 {
+    if (a == 0) { return _vg_ret64(_VG_QNAN64); }
+    var len: f64 = _vg_sqrt64(_vg_dot64(a, 0, 4, 0));
+    var r: f64 = 1.0 / len;
+    return _vg_out64(r, a, 4, 0, 0);
+}
+
+# a * (1 / |a|) into out, unchecked (dvec4.rs:568, `normalize`): NaN components for the zero vector.
+# Returns out.
+public fn glam_vec4d_normalize(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 4); }
+    _vg_unit64(out, a, 4, 0);
+    return out;
+}
+
+# 1 when all four components are finite, else 0 (dvec4.rs:453; 0 for a = 0).
+public fn glam_vec4d_is_finite(a) {
+    if (a == 0) { return 0; }
+    return _vg_finite64(a, 4);
+}
+
+# (x, y, z) of a into the HVec3d out, bits as they are (dvec4.rs:171, `truncate`); returns out.
+public fn glam_vec4d_truncate(out, a) {
+    if (out == 0) { return 0; }
+    if (a == 0) { return _vg_nanout64(out, 3); }
+    var x = load64(a);
+    var y = load64(a + 8);
+    var z = load64(a + 16);
+    store64(out, x);
+    store64(out + 8, y);
+    store64(out + 16, z);
+    return out;
+}
+
+# ================================================================
+# f64: Quat (glam f64/scalar/quat.rs)
+# ================================================================
+
+# Writes (x, y, z, w) into the HQuatd out (`Quat::from_xyzw`, dquat.rs:61), unchecked; returns out.
+public fn glam_quatd_set(out: *HQuatd, x: f64, y: f64, z: f64, w: f64) {
+    if (out == 0) { return 0; }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    return out;
+}
+
+# The identity rotation (0, 0, 0, 1) into out (`Quat::IDENTITY`, dquat.rs:43); returns out.
+public fn glam_quatd_identity(out: *HQuatd) {
+    if (out == 0) { return 0; }
+    out.x = 0.0;
+    out.y = 0.0;
+    out.z = 0.0;
+    out.w = 1.0;
+    return out;
+}
+
+# Internal: (s, c) = sin_cos(angle * 0.5) in f64, each correctly rounded, into o[0], o[1] as f64 bits (glam's
+# `math::sin_cos` on the f64 half angle, dquat.rs:132-172).
+fn _vg_halfsc64(angle: f64, o) {
+    var h: f64 = angle * 0.5;
+    var s, c = ganita_f64_sincos_cr(h);
+    store64(o, s);
+    store64(o + 8, c);
+    return o;
+}
+
+# The rotation by angle (radians) about the unit axis into out (dquat.rs:132, `from_axis_angle`): (s, c) =
+# sin_cos(angle * 0.5), then (axis * s, c). The axis is not checked. Returns out.
+public fn glam_quatd_from_axis_angle(out: *HQuatd, axis: *HVec3d, angle: f64) {
+    if (out == 0) { return 0; }
+    if (axis == 0) { return _vg_nanout64(out, 4); }
+    var sc: i64[4];
+    _vg_halfsc64(angle, &sc);
+    var s: f64 = load64(&sc);
+    var c: f64 = load64(&sc + 8);
+    var x: f64 = axis.x * s;
+    var y: f64 = axis.y * s;
+    var z: f64 = axis.z * s;
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z) | (c != c)) {
+        var ab: i64 = angle;
+        nb = _vg_pick64(axis, 3, 0, 0, ab, 0, 0, 1);
+    }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = c;
+    if (nb != 0) { _vg_canon64(out, 4, nb); }
+    return out;
+}
+
+# Internal: the rotation by angle about axis k (0 = x, 1 = y, 2 = z) into out (dquat.rs:156, 164, 172):
+# s in component k, zeros in the other two, c in w.
+fn _vg_qaxis64(out, angle: f64, k) {
+    var sc: i64[4];
+    _vg_halfsc64(angle, &sc);
+    var s = load64(&sc);
+    var c = load64(&sc + 8);
+    if (_vg_isnan64(s) == 1 || _vg_isnan64(c) == 1) {
+        var ab: i64 = angle;
+        var nb = _vg_pick64(0, 0, 0, 0, ab, 0, 0, 1);
+        if (_vg_isnan64(s) == 1) { s = nb; }
+        if (_vg_isnan64(c) == 1) { c = nb; }
+    }
+    store64(out, 0);
+    store64(out + 8, 0);
+    store64(out + 16, 0);
+    store64(out + k * 8, s);
+    store64(out + 24, c);
+    return out;
+}
+
+# The rotation by angle (radians) about x into out (dquat.rs:156, `from_rotation_x`); returns out.
+public fn glam_quatd_from_rotation_x(out, angle: f64) {
+    if (out == 0) { return 0; }
+    return _vg_qaxis64(out, angle, 0);
+}
+
+# The rotation by angle (radians) about y into out (dquat.rs:164, `from_rotation_y`); returns out.
+public fn glam_quatd_from_rotation_y(out, angle: f64) {
+    if (out == 0) { return 0; }
+    return _vg_qaxis64(out, angle, 1);
+}
+
+# The rotation by angle (radians) about z into out (dquat.rs:172, `from_rotation_z`); returns out.
+public fn glam_quatd_from_rotation_z(out, angle: f64) {
+    if (out == 0) { return 0; }
+    return _vg_qaxis64(out, angle, 2);
+}
+
+# The rotation by Euler angles x, y, z (radians, EulerRot::XYZ) into out: glam's `impl_quat_from_euler`
+# (euler.rs:277) for XYZ, i, j, k = x, y, z, parity even, not repeated, static frame. The y angle is
+# negated, the three half angles each give sin_cos, then cc = ci ch, cs = ci sh, sc = si ch, ss = si sh and
+# (cj sc - sj cs, (cj ss + sj cc) * -1, cj cs - sj sc, cj cc + sj ss), each operation in f64. Returns out.
+public fn glam_quatd_from_euler_xyz(out: *HQuatd, x: f64, y: f64, z: f64) {
+    if (out == 0) { return 0; }
+    var ny: f64 = -y;
+    var t: i64[6];
+    _vg_halfsc64(x, &t);
+    _vg_halfsc64(ny, &t + 16);
+    _vg_halfsc64(z, &t + 32);
+    var si: f64 = load64(&t);
+    var ci: f64 = load64(&t + 8);
+    var sj: f64 = load64(&t + 16);
+    var cj: f64 = load64(&t + 24);
+    var sh: f64 = load64(&t + 32);
+    var ch: f64 = load64(&t + 40);
+    var cc: f64 = ci * ch;
+    var cs: f64 = ci * sh;
+    var sc: f64 = si * ch;
+    var ss: f64 = si * sh;
+    var ai: f64 = (cj * sc) - (sj * cs);
+    var aj: f64 = ((cj * ss) + (sj * cc)) * -1.0;
+    var ak: f64 = (cj * cs) - (sj * sc);
+    var aw: f64 = (cj * cc) + (sj * ss);
+    var nb = 0;
+    if ((ai != ai) | (aj != aj) | (ak != ak) | (aw != aw)) {
+        var xb: i64 = x;
+        var yb: i64 = y;
+        var zb: i64 = z;
+        nb = _vg_pick64(0, 0, 0, 0, xb, yb, zb, 3);
+    }
+    out.x = ai;
+    out.y = aj;
+    out.z = ak;
+    out.w = aw;
+    if (nb != 0) { _vg_canon64(out, 4, nb); }
+    return out;
+}
+
+# Internal: glam's Mat3::from_quat products (dmat3.rs:204; Mat4's quat_to_axes, dmat4.rs:187, is the
+# same) for the HQuatd q, the nine entries column by column into the f64 bits r[0..9): x2 = x + x, ...,
+# xx = x x2, ..., then (1 - (yy + zz), xy + wz, xz - wy), (xy - wz, 1 - (xx + zz), yz + wx),
+# (xz + wy, yz - wx, 1 - (xx + yy)). Returns 1 when an entry is NaN.
+fn _vg_qmat64(q: *HQuatd, r) {
+    var x: f64 = q.x;
+    var y: f64 = q.y;
+    var z: f64 = q.z;
+    var w: f64 = q.w;
+    var x2: f64 = x + x;
+    var y2: f64 = y + y;
+    var z2: f64 = z + z;
+    var xx: f64 = x * x2;
+    var xy: f64 = x * y2;
+    var xz: f64 = x * z2;
+    var yy: f64 = y * y2;
+    var yz: f64 = y * z2;
+    var zz: f64 = z * z2;
+    var wx: f64 = w * x2;
+    var wy: f64 = w * y2;
+    var wz: f64 = w * z2;
+    var m0: f64 = 1.0 - (yy + zz);
+    var m1: f64 = xy + wz;
+    var m2: f64 = xz - wy;
+    var m3: f64 = xy - wz;
+    var m4: f64 = 1.0 - (xx + zz);
+    var m5: f64 = yz + wx;
+    var m6: f64 = xz + wy;
+    var m7: f64 = yz - wx;
+    var m8: f64 = 1.0 - (xx + yy);
+    store64(r, m0);
+    store64(r + 8, m1);
+    store64(r + 16, m2);
+    store64(r + 24, m3);
+    store64(r + 32, m4);
+    store64(r + 40, m5);
+    store64(r + 48, m6);
+    store64(r + 56, m7);
+    store64(r + 64, m8);
+    var bad = (m0 != m0) | (m1 != m1) | (m2 != m2) | (m3 != m3) | (m4 != m4);
+    return bad | (m5 != m5) | (m6 != m6) | (m7 != m7) | (m8 != m8);
+}
+
+# Internal: glam's Mat3::to_euler_angles for EulerRot::XYZ (euler.rs:351, not repeated, parity even, static
+# frame) on the nine f64 entries at m (column-major), into the HVec3d out: cy = sqrt(m00^2 + m01^2) over
+# column 0's row 0 and column 1's row 0 (`col(i)[i]`, `col(j)[i]`); above 16 EPSILON (2^-48),
+# (atan2(col2[1], col2[2]), atan2(-col2[0], cy), atan2(col1[0], col0[0])), else (atan2(-col1[2], col1[1]),
+# atan2(-col2[0], cy), 0); then all three negated. Each atan2 correctly rounded. The NaN rule reads the n
+# components at src.
+fn _vg_euler64(out, m, src, n) {
+    var c0x: f64 = load64(m);
+    var c1x: f64 = load64(m + 24);
+    var c1y: f64 = load64(m + 32);
+    var c1z: f64 = load64(m + 40);
+    var c2x: f64 = load64(m + 48);
+    var c2y: f64 = load64(m + 56);
+    var c2z: f64 = load64(m + 64);
+    var d: f64 = (c0x * c0x) + (c1x * c1x);
+    var cy: f64 = _vg_sqrt64(d);
+    var nc2x: f64 = -c2x;
+    var ex: f64 = 0.0;
+    var ey: f64 = 0.0;
+    var ez: f64 = 0.0;
+    var lim: f64 = _vg_ret64(_VG_2PM48);
+    if (cy > lim) {
+        ex = ganita_f64_atan2_cr(c2y, c2z);
+        ey = ganita_f64_atan2_cr(nc2x, cy);
+        ez = ganita_f64_atan2_cr(c1x, c0x);
+    } else {
+        var nc1z: f64 = -c1z;
+        ex = ganita_f64_atan2_cr(nc1z, c1y);
+        ey = ganita_f64_atan2_cr(nc2x, cy);
+    }
+    var rx: f64 = -ex;
+    var ry: f64 = -ey;
+    var rz: f64 = -ez;
+    var nb = 0;
+    if ((rx != rx) | (ry != ry) | (rz != rz)) { nb = _vg_pick64(src, n, 0, 0, 0, 0, 0, 0); }
+    store64(out, rx);
+    store64(out + 8, ry);
+    store64(out + 16, rz);
+    if (nb != 0) { _vg_canon64(out, 3, nb); }
+    return out;
+}
+
+# The Euler angles (x, y, z) of the rotation q, EulerRot::XYZ, into the HVec3d out (dquat.rs:408, `to_euler`:
+# Mat3::from_quat, then Mat3's extraction, euler.rs:406). Returns out.
+public fn glam_quatd_to_euler_xyz(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout64(out, 3); }
+    var m: i64[9];
+    _vg_qmat64(q, &m);
+    return _vg_euler64(out, &m, q, 4);
+}
+
+# The rotation of the HMat3d m into out (dquat.rs:263, `from_mat3`, through `from_rotation_axes`,
+# dquat.rs:194, DirectXMath's XMQuaternionRotationMatrix): four branches on m22 and the diagonal sums, one
+# sqrt and a 0.5 / sqrt scale each, every operation in f64. m is not checked. Returns out.
+public fn glam_quatd_from_mat3(out: *HQuatd, m: *HMat3d) {
+    if (out == 0) { return 0; }
+    if (m == 0) { return _vg_nanout64(out, 4); }
+    var m00: f64 = m.x_axis.x;
+    var m01: f64 = m.x_axis.y;
+    var m02: f64 = m.x_axis.z;
+    var m10: f64 = m.y_axis.x;
+    var m11: f64 = m.y_axis.y;
+    var m12: f64 = m.y_axis.z;
+    var m20: f64 = m.z_axis.x;
+    var m21: f64 = m.z_axis.y;
+    var m22: f64 = m.z_axis.z;
+    var qx: f64 = 0.0;
+    var qy: f64 = 0.0;
+    var qz: f64 = 0.0;
+    var qw: f64 = 0.0;
+    if (m22 <= 0.0) {
+        var dif10: f64 = m11 - m00;
+        var omm22: f64 = 1.0 - m22;
+        if (dif10 <= 0.0) {
+            var four_xsq: f64 = omm22 - dif10;
+            var inv4x: f64 = 0.5 / _vg_sqrt64(four_xsq);
+            qx = four_xsq * inv4x;
+            qy = (m01 + m10) * inv4x;
+            qz = (m02 + m20) * inv4x;
+            qw = (m12 - m21) * inv4x;
+        } else {
+            var four_ysq: f64 = omm22 + dif10;
+            var inv4y: f64 = 0.5 / _vg_sqrt64(four_ysq);
+            qx = (m01 + m10) * inv4y;
+            qy = four_ysq * inv4y;
+            qz = (m12 + m21) * inv4y;
+            qw = (m20 - m02) * inv4y;
+        }
+    } else {
+        var sum10: f64 = m11 + m00;
+        var opm22: f64 = 1.0 + m22;
+        if (sum10 <= 0.0) {
+            var four_zsq: f64 = opm22 - sum10;
+            var inv4z: f64 = 0.5 / _vg_sqrt64(four_zsq);
+            qx = (m02 + m20) * inv4z;
+            qy = (m12 + m21) * inv4z;
+            qz = four_zsq * inv4z;
+            qw = (m01 - m10) * inv4z;
+        } else {
+            var four_wsq: f64 = opm22 + sum10;
+            var inv4w: f64 = 0.5 / _vg_sqrt64(four_wsq);
+            qx = (m12 - m21) * inv4w;
+            qy = (m20 - m02) * inv4w;
+            qz = (m01 - m10) * inv4w;
+            qw = four_wsq * inv4w;
+        }
+    }
+    var nb = 0;
+    if ((qx != qx) | (qy != qy) | (qz != qz) | (qw != qw)) { nb = _vg_pick64(m, 9, 0, 0, 0, 0, 0, 0); }
+    out.x = qx;
+    out.y = qy;
+    out.z = qz;
+    out.w = qw;
+    if (nb != 0) { _vg_canon64(out, 4, nb); }
+    return out;
+}
+
+# (-x, -y, -z, w) into out, sign bits flipped exactly, NaN included (dquat.rs:430, `conjugate`); returns out.
+public fn glam_quatd_conjugate(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout64(out, 4); }
+    var x = load64(q);
+    var y = load64(q + 8);
+    var z = load64(q + 16);
+    var w = load64(q + 24);
+    store64(out, x ^ _VG_SIGN64);
+    store64(out + 8, y ^ _VG_SIGN64);
+    store64(out + 16, z ^ _VG_SIGN64);
+    store64(out + 24, w);
+    return out;
+}
+
+# The inverse of a unit quaternion, its conjugate (dquat.rs:450, `inverse`; q is not checked); returns out.
+public fn glam_quatd_inverse(out, q) {
+    return glam_quatd_conjugate(out, q);
+}
+
+# -q into out, glam's `Neg` (dquat.rs:858): q * -1.0, each component one f64 product (a sign flip, a NaN
+# quieted). Returns out.
+public fn glam_quatd_neg(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout64(out, 4); }
+    return _vg_cw64(out, q, 0, 4, 2, _VG_MONE64);
+}
+
+# a . b, Vec4's in glam's order (dquat.rs:459).
+public fn glam_quatd_dot(a, b): f64 {
+    if (a == 0 || b == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(a, b, 4, 0), a, 4, b, 4);
+}
+
+# q . q, Vec4's (dquat.rs:478, `length_squared`).
+public fn glam_quatd_length_squared(q): f64 {
+    if (q == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_dot64(q, 0, 4, 0), q, 4, 0, 0);
+}
+
+# |q|, Vec4's (dquat.rs:467, `length`).
+public fn glam_quatd_length(q): f64 {
+    if (q == 0) { return _vg_ret64(_VG_QNAN64); }
+    return _vg_out64(_vg_sqrt64(_vg_dot64(q, 0, 4, 0)), q, 4, 0, 0);
+}
+
+# q * (1 / |q|) into out, Vec4's `normalize` (dquat.rs:500), unchecked: NaN components for the zero
+# quaternion. Returns out.
+public fn glam_quatd_normalize(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout64(out, 4); }
+    _vg_unit64(out, q, 4, 0);
+    return out;
+}
+
+# 1 when all four components are finite, else 0 (dquat.rs:508; 0 for q = 0).
+public fn glam_quatd_is_finite(q) {
+    if (q == 0) { return 0; }
+    return _vg_finite64(q, 4);
+}
+
+# The product a b into out, glam's order (dquat.rs:700, `mul_quat`): (w0 x1 + x0 w1 + y0 z1 - z0 y1,
+# w0 y1 - x0 z1 + y0 w1 + z0 x1, w0 z1 + x0 y1 - y0 x1 + z0 w1, w0 w1 - x0 x1 - y0 y1 - z0 z1), each sum
+# from the left, each operation in f64. Returns out.
+public fn glam_quatd_mul_quat(out: *HQuatd, a: *HQuatd, b: *HQuatd) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout64(out, 4); }
+    var x0: f64 = a.x;
+    var y0: f64 = a.y;
+    var z0: f64 = a.z;
+    var w0: f64 = a.w;
+    var x1: f64 = b.x;
+    var y1: f64 = b.y;
+    var z1: f64 = b.z;
+    var w1: f64 = b.w;
+    var x: f64 = (((w0 * x1) + (x0 * w1)) + (y0 * z1)) - (z0 * y1);
+    var y: f64 = (((w0 * y1) - (x0 * z1)) + (y0 * w1)) + (z0 * x1);
+    var z: f64 = (((w0 * z1) + (x0 * y1)) - (y0 * x1)) + (z0 * w1);
+    var w: f64 = (((w0 * w1) - (x0 * x1)) - (y0 * y1)) - (z0 * z1);
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z) | (w != w)) { nb = _vg_pick64(a, 4, b, 4, 0, 0, 0, 0); }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    if (nb != 0) { _vg_canon64(out, 4, nb); }
+    return out;
+}
+
+# v rotated by the unit quaternion q into the HVec3d out, glam's order (dquat.rs:679, `mul_vec3`): with
+# b = (x, y, z), v (w w - b.b) + b ((v.b) 2) + (b x v)(w 2), the dots and cross in Vec3's order, the three
+# terms summed from the left, each operation in f64. q is not checked. Returns out.
+public fn glam_quatd_mul_vec3(out: *HVec3d, q: *HQuatd, v: *HVec3d) {
+    if (out == 0) { return 0; }
+    if (q == 0 || v == 0) { return _vg_nanout64(out, 3); }
+    var bx: f64 = q.x;
+    var by: f64 = q.y;
+    var bz: f64 = q.z;
+    var w: f64 = q.w;
+    var vx: f64 = v.x;
+    var vy: f64 = v.y;
+    var vz: f64 = v.z;
+    var b2: f64 = ((bx * bx) + (by * by)) + (bz * bz);
+    var t1: f64 = (w * w) - b2;
+    var vb: f64 = ((vx * bx) + (vy * by)) + (vz * bz);
+    var t2: f64 = vb * 2.0;
+    var w2: f64 = w * 2.0;
+    var cx: f64 = (by * vz) - (vy * bz);
+    var cy: f64 = (bz * vx) - (vz * bx);
+    var cz: f64 = (bx * vy) - (vx * by);
+    var x: f64 = ((vx * t1) + (bx * t2)) + (cx * w2);
+    var y: f64 = ((vy * t1) + (by * t2)) + (cy * w2);
+    var z: f64 = ((vz * t1) + (bz * t2)) + (cz * w2);
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z)) { nb = _vg_pick64(q, 4, v, 3, 0, 0, 0, 0); }
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    if (nb != 0) { _vg_canon64(out, 3, nb); }
+    return out;
+}
+
+# The spherical interpolation from a to end at s into out, glam's `slerp` (dquat.rs:641): d = a . end; where
+# d < 0, end = end * -1 and d = -d; above 1 - EPSILON, `lerp_impl` (dquat.rs:605), (a (1 - s) + end s)
+# normalized; else theta = acos_approx(d) (at f64 the true acos, f64/math.rs:116), and
+# (a sin(theta (1 - s)) + end sin(theta s)) (1 / sin theta), each sin correctly rounded, each operation in
+# f64. a and end are not checked. Returns out.
+public fn glam_quatd_slerp(out, a, end, s: f64) {
+    if (out == 0) { return 0; }
+    if (a == 0 || end == 0) { return _vg_nanout64(out, 4); }
+    var sb: i64 = s;
+    var e: i64[4];
+    for (var i = 0; i < 4; i = i + 1) { store64(&e + i * 8, load64(end + i * 8)); }
+    var d: f64 = _vg_dot64(a, &e, 4, 0);
+    if (d < 0.0) {
+        _vg_cw64(&e, &e, 0, 4, 2, _VG_MONE64);
+        d = -d;
+    }
+    var r: i64[4];
+    var thr: f64 = _vg_ret64(_VG_1MEPS64);
+    if (d > thr) {
+        var oms: f64 = 1.0 - s;
+        var omsb: i64 = oms;
+        var t: i64[4];
+        _vg_cw64(&t, a, 0, 4, 2, omsb);
+        _vg_cw64(&r, &e, 0, 4, 2, sb);
+        _vg_cw64(&r, &t, &r, 4, 0, 0);
+        _vg_unit64(&r, &r, 4, 0);
+    } else {
+        var theta: f64 = _vg_acos_approx64(d);
+        var oms2: f64 = 1.0 - s;
+        var t1: f64 = theta * oms2;
+        var t2: f64 = theta * s;
+        var sv1: f64 = ganita_f64_sin_cr(t1);
+        var sv2: f64 = ganita_f64_sin_cr(t2);
+        var scale1: i64 = sv1;
+        var scale2: i64 = sv2;
+        var ts: f64 = ganita_f64_sin_cr(theta);
+        var inv: f64 = 1.0 / ts;
+        var invb: i64 = inv;
+        var u: i64[4];
+        _vg_cw64(&u, a, 0, 4, 2, scale1);
+        _vg_cw64(&r, &e, 0, 4, 2, scale2);
+        _vg_cw64(&r, &u, &r, 4, 0, 0);
+        _vg_cw64(&r, &r, 0, 4, 2, invb);
+    }
+    var bad = 0;
+    for (var j = 0; j < 4; j = j + 1) { if (_vg_isnan64(load64(&r + j * 8)) == 1) { bad = 1; } }
+    var nb = 0;
+    if (bad == 1) { nb = _vg_pick64(a, 4, end, 4, sb, 0, 0, 1); }
+    for (var k = 0; k < 4; k = k + 1) { store64(out + k * 8, load64(&r + k * 8)); }
+    if (bad == 1) { _vg_canon64(out, 4, nb); }
+    return out;
+}
+
+# ================================================================
+# f64: Mat3 (glam f64/mat3.rs), columns x_axis, y_axis, z_axis
+# ================================================================
+
+# The HMat3d with columns c0, c1, c2 into out, bits as they are (dmat3.rs:86, `from_cols`); returns out.
+public fn glam_mat3d_from_cols(out, c0, c1, c2) {
+    if (out == 0) { return 0; }
+    if (c0 == 0 || c1 == 0 || c2 == 0) { return _vg_nanout64(out, 9); }
+    var t: i64[9];
+    for (var i = 0; i < 3; i = i + 1) {
+        store64(&t + i * 8, load64(c0 + i * 8));
+        store64(&t + 24 + i * 8, load64(c1 + i * 8));
+        store64(&t + 48 + i * 8, load64(c2 + i * 8));
+    }
+    for (var j = 0; j < 9; j = j + 1) { store64(out + j * 8, load64(&t + j * 8)); }
+    return out;
+}
+
+# The rotation matrix of the unit quaternion q into out (dmat3.rs:204, `from_quat`), each operation in f64.
+# q is not checked. Returns out.
+public fn glam_mat3d_from_quat(out, q) {
+    if (out == 0) { return 0; }
+    if (q == 0) { return _vg_nanout64(out, 9); }
+    var t: i64[9];
+    var nb = 0;
+    if (_vg_qmat64(q, &t) != 0) { nb = _vg_pick64(q, 4, 0, 0, 0, 0, 0, 0); }
+    for (var j = 0; j < 9; j = j + 1) { store64(out + j * 8, load64(&t + j * 8)); }
+    if (nb != 0) { _vg_canon64(out, 9, nb); }
+    return out;
+}
+
+# The Euler angles (x, y, z) of the rotation matrix m, EulerRot::XYZ, into the HVec3d out (dmat3.rs:271,
+# `to_euler`, euler.rs:351). m is not checked. Returns out.
+public fn glam_mat3d_to_euler_xyz(out, m) {
+    if (out == 0) { return 0; }
+    if (m == 0) { return _vg_nanout64(out, 3); }
+    return _vg_euler64(out, m, m, 9);
+}
+
+# Column i (0, 1, 2) of m into the HVec3d out, bits as they are (dmat3.rs:431, `col`); returns out, or NaN
+# components and 0 for another i (where glam panics).
+public fn glam_mat3d_col(out, m, i) {
+    if (out == 0) { return 0; }
+    if (m == 0 || i < 0 || i > 2) { return _vg_nanout64(out, 3); }
+    var x = load64(m + i * 24);
+    var y = load64(m + i * 24 + 8);
+    var z = load64(m + i * 24 + 16);
+    store64(out, x);
+    store64(out + 8, y);
+    store64(out + 16, z);
+    return out;
+}
+
+# Internal: m v for the HMat3d m and the HVec3d v, glam's order (dmat3.rs:558, `mul_vec3`): per row r,
+# (m[0][r] vx + m[1][r] vy) + m[2][r] vz, each operation in f64, into the f64 bits r[0..3); returns 1 when a
+# component is NaN.
+fn _vg_m3v64(m: *HMat3d, v: *HVec3d, r) {
+    var vx: f64 = v.x;
+    var vy: f64 = v.y;
+    var vz: f64 = v.z;
+    var x: f64 = ((m.x_axis.x * vx) + (m.y_axis.x * vy)) + (m.z_axis.x * vz);
+    var y: f64 = ((m.x_axis.y * vx) + (m.y_axis.y * vy)) + (m.z_axis.y * vz);
+    var z: f64 = ((m.x_axis.z * vx) + (m.y_axis.z * vy)) + (m.z_axis.z * vz);
+    store64(r, x);
+    store64(r + 8, y);
+    store64(r + 16, z);
+    return (x != x) | (y != y) | (z != z);
+}
+
+# m v into the HVec3d out, glam's order (dmat3.rs:558, `mul_vec3`); returns out.
+public fn glam_mat3d_mul_vec3(out, m, v) {
+    if (out == 0) { return 0; }
+    if (m == 0 || v == 0) { return _vg_nanout64(out, 3); }
+    var r: i64[4];
+    var nb = 0;
+    if (_vg_m3v64(m, v, &r) != 0) { nb = _vg_pick64(m, 9, v, 3, 0, 0, 0, 0); }
+    for (var j = 0; j < 3; j = j + 1) { store64(out + j * 8, load64(&r + j * 8)); }
+    if (nb != 0) { _vg_canon64(out, 3, nb); }
+    return out;
+}
+
+# a b into out, glam's order (dmat3.rs:568, `mul_mat3`): column j is a times column j of b (`mul_vec3`).
+# Returns out.
+public fn glam_mat3d_mul_mat3(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout64(out, 9); }
+    var r: i64[9];
+    var bad = 0;
+    for (var j = 0; j < 3; j = j + 1) { bad = bad | _vg_m3v64(a, b + j * 24, &r + j * 24); }
+    var nb = 0;
+    if (bad != 0) { nb = _vg_pick64(a, 9, b, 9, 0, 0, 0, 0); }
+    for (var k = 0; k < 9; k = k + 1) { store64(out + k * 8, load64(&r + k * 8)); }
+    if (nb != 0) { _vg_canon64(out, 9, nb); }
+    return out;
+}
+
+# ================================================================
+# f64: Mat4 (glam f64/scalar/mat4.rs), columns x_axis .. w_axis
+# ================================================================
+
+# The HMat4d with columns c0 .. c3 into out, bits as they are (dmat4.rs:101, `from_cols`); returns out.
+public fn glam_mat4d_from_cols(out, c0, c1, c2, c3) {
+    if (out == 0) { return 0; }
+    if (c0 == 0 || c1 == 0 || c2 == 0 || c3 == 0) { return _vg_nanout64(out, 16); }
+    var t: i64[16];
+    for (var i = 0; i < 4; i = i + 1) {
+        store64(&t + i * 8, load64(c0 + i * 8));
+        store64(&t + 32 + i * 8, load64(c1 + i * 8));
+        store64(&t + 64 + i * 8, load64(c2 + i * 8));
+        store64(&t + 96 + i * 8, load64(c3 + i * 8));
+    }
+    for (var j = 0; j < 16; j = j + 1) { store64(out + j * 8, load64(&t + j * 8)); }
+    return out;
+}
+
+# The rigid transform rotating by the unit quaternion q then translating by the HVec3d t into out
+# (dmat4.rs:245, `from_rotation_translation`): `quat_to_axes` (dmat4.rs:187, Mat3::from_quat's products)
+# with 0 in each w, then (t, 1). q is not checked. Returns out.
+public fn glam_mat4d_from_rotation_translation(out, q, t) {
+    if (out == 0) { return 0; }
+    if (q == 0 || t == 0) { return _vg_nanout64(out, 16); }
+    var m: i64[9];
+    var bad = _vg_qmat64(q, &m);
+    var nb = 0;
+    if (bad != 0) { nb = _vg_pick64(q, 4, t, 3, 0, 0, 0, 0); }
+    var tx = load64(t);
+    var ty = load64(t + 8);
+    var tz = load64(t + 16);
+    for (var c = 0; c < 3; c = c + 1) {
+        for (var r = 0; r < 3; r = r + 1) { store64(out + c * 32 + r * 8, load64(&m + c * 24 + r * 8)); }
+        store64(out + c * 32 + 24, 0);
+        if (nb != 0) { _vg_canon64(out + c * 32, 3, nb); }
+    }
+    store64(out + 96, tx);
+    store64(out + 104, ty);
+    store64(out + 112, tz);
+    store64(out + 120, _VG_ONE64);
+    return out;
+}
+
+# Column i (0 .. 3) of m into the HVec4d out, bits as they are (dmat4.rs:524, `col`); returns out, or
+# NaN components and 0 for another i (where glam panics).
+public fn glam_mat4d_col(out, m, i) {
+    if (out == 0) { return 0; }
+    if (m == 0 || i < 0 || i > 3) { return _vg_nanout64(out, 4); }
+    var x = load64(m + i * 32);
+    var y = load64(m + i * 32 + 8);
+    var z = load64(m + i * 32 + 16);
+    var w = load64(m + i * 32 + 24);
+    store64(out, x);
+    store64(out + 8, y);
+    store64(out + 16, z);
+    store64(out + 24, w);
+    return out;
+}
+
+# Internal: m v for the HMat4d m and the HVec4d v, glam's order (dmat4.rs:1078, `mul_vec4`): per row
+# r, ((m[0][r] vx + m[1][r] vy) + m[2][r] vz) + m[3][r] vw, each operation in f64, into the f64 bits
+# r[0..4); returns 1 when a component is NaN.
+fn _vg_m4v64(m: *HMat4d, v: *HVec4d, r) {
+    var vx: f64 = v.x;
+    var vy: f64 = v.y;
+    var vz: f64 = v.z;
+    var vw: f64 = v.w;
+    var x: f64 = (((m.x_axis.x * vx) + (m.y_axis.x * vy)) + (m.z_axis.x * vz)) + (m.w_axis.x * vw);
+    var y: f64 = (((m.x_axis.y * vx) + (m.y_axis.y * vy)) + (m.z_axis.y * vz)) + (m.w_axis.y * vw);
+    var z: f64 = (((m.x_axis.z * vx) + (m.y_axis.z * vy)) + (m.z_axis.z * vz)) + (m.w_axis.z * vw);
+    var w: f64 = (((m.x_axis.w * vx) + (m.y_axis.w * vy)) + (m.z_axis.w * vz)) + (m.w_axis.w * vw);
+    store64(r, x);
+    store64(r + 8, y);
+    store64(r + 16, z);
+    store64(r + 24, w);
+    return (x != x) | (y != y) | (z != z) | (w != w);
+}
+
+# m v into the HVec4d out, glam's order (dmat4.rs:1078, `mul_vec4`); returns out.
+public fn glam_mat4d_mul_vec4(out, m, v) {
+    if (out == 0) { return 0; }
+    if (m == 0 || v == 0) { return _vg_nanout64(out, 4); }
+    var r: i64[4];
+    var nb = 0;
+    if (_vg_m4v64(m, v, &r) != 0) { nb = _vg_pick64(m, 16, v, 4, 0, 0, 0, 0); }
+    for (var j = 0; j < 4; j = j + 1) { store64(out + j * 8, load64(&r + j * 8)); }
+    if (nb != 0) { _vg_canon64(out, 4, nb); }
+    return out;
+}
+
+# a b into out, glam's order (dmat4.rs:1089, `mul_mat4`): column j is a times column j of b
+# (`mul_vec4`). Returns out.
+public fn glam_mat4d_mul_mat4(out, a, b) {
+    if (out == 0) { return 0; }
+    if (a == 0 || b == 0) { return _vg_nanout64(out, 16); }
+    var r: i64[16];
+    var bad = 0;
+    for (var j = 0; j < 4; j = j + 1) { bad = bad | _vg_m4v64(a, b + j * 32, &r + j * 32); }
+    var nb = 0;
+    if (bad != 0) { nb = _vg_pick64(a, 16, b, 16, 0, 0, 0, 0); }
+    for (var k = 0; k < 16; k = k + 1) { store64(out + k * 8, load64(&r + k * 8)); }
+    if (nb != 0) { _vg_canon64(out, 16, nb); }
+    return out;
+}
+
+# The point p transformed by m into the HVec3d out, glam's order (dmat4.rs:1046, `transform_point3`):
+# per row r, ((m[0][r] px + m[1][r] py) + m[2][r] pz) + m[3][r], each operation in f64 (glam adds each term
+# on the left of the running sum, `y_axis * y + res`; IEEE addition commutes). m's last row is not checked.
+# Returns out.
+public fn glam_mat4d_transform_point3(out, m: *HMat4d, p: *HVec3d) {
+    if (out == 0) { return 0; }
+    if (m == 0 || p == 0) { return _vg_nanout64(out, 3); }
+    var px: f64 = p.x;
+    var py: f64 = p.y;
+    var pz: f64 = p.z;
+    var x: f64 = (((m.x_axis.x * px) + (m.y_axis.x * py)) + (m.z_axis.x * pz)) + m.w_axis.x;
+    var y: f64 = (((m.x_axis.y * px) + (m.y_axis.y * py)) + (m.z_axis.y * pz)) + m.w_axis.y;
+    var z: f64 = (((m.x_axis.z * px) + (m.y_axis.z * py)) + (m.z_axis.z * pz)) + m.w_axis.z;
+    var nb = 0;
+    if ((x != x) | (y != y) | (z != z)) { nb = _vg_pick64(m, 16, p, 3, 0, 0, 0, 0); }
+    store64(out, x);
+    store64(out + 8, y);
+    store64(out + 16, z);
+    if (nb != 0) { _vg_canon64(out, 3, nb); }
+    return out;
+}

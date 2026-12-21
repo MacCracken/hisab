@@ -122,13 +122,13 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "math", "ganita", "tagged", "r
 [deps.hisab]
 git     = "https://github.com/MacCracken/hisab.git"
 tag     = "3.5.0"
-modules = ["dist/hisab.cyr"]   # ~4.2 MB self-contained bundle (all 36 modules)
+modules = ["dist/hisab.cyr"]   # ~4.4 MB self-contained bundle (all 38 modules)
 # `dist/hisab.deps` is tracked as of 2.9.2 -- `cyrius deps` reads that sidecar and
 # pulls in the 9 stdlib leaves the bundle needs, so the `stdlib` list above only has
 # to name what *your* code uses.
 # Or pull individual files for a smaller compilation unit. The per-module include
 # sets are tabulated in docs/architecture/overview.md -- derived from the source
-# and verified by compiling each of the 36 modules against exactly its listed set.
+# and verified by compiling each of the 38 modules against exactly its listed set.
 # ⚠ Individual files carry no `private` marker: only the bundle enforces the public
 # surface (3.3.0), so an `_` name in a file you include is not refused -- and not API.
 # The example below needs vec2/vec4 even though it never names them:
@@ -192,11 +192,11 @@ cyrius test tests/foundation.tcyr   # 1095 vec/quat/mat foundation assertions
 cyrius test tests/modules.tcyr      # 2996 per-module assertions (first part)
 cyrius test tests/modules_b.tcyr    # 1842 per-module assertions (second part)
 cyrius test tests/modules_c.tcyr    # 2209 per-module assertions (third part)
-cyrius test tests/modules_d.tcyr    # 2411 per-module assertions (the 3.5.0 repairs, 3.6.0)
+cyrius test tests/modules_d.tcyr    # 2483 per-module assertions (the 3.5.0 repairs, 3.6.0)
 cyrius test tests/edge_cases.tcyr   # 2040 degenerate-input assertions
 cyrius test tests/abuse.tcyr        # 2759 hostile-input assertions (negative indices,
                                     #   zero/huge dimensions, non-conformable operands, canaries)
-cyrius bench tests/hisab.bcyr       # 537 benchmarks
+cyrius bench tests/hisab.bcyr       # 551 benchmarks
 cyrius fuzz                         # 5 fuzz targets with invariant checks
 ```
 
@@ -209,9 +209,9 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 | Metric | Value |
 |--------|-------|
 | Version | 3.5.0 |
-| Library | 36 modules (35 math, plus the allocation scope), ~80,500 lines of Cyrius |
-| Tests | 16702 assertions across 8 suites |
-| Benchmarks | 537 operations |
+| Library | 38 modules (37 math, plus the allocation scope), ~85,100 lines of Cyrius |
+| Tests | 16774 assertions across 8 suites |
+| Benchmarks | 551 operations |
 | Fuzz targets | 6 seeded generators with invariant checks (vec3, quat, ray, gcd, m4_inverse, einsum notation), plus the fixed self-test buffers |
 | CLI binary | ~307 KB static ELF (`build/hisab` — version smoke test only) |
 | Toolchain | Cyrius 6.7.24 |

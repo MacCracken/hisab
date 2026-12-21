@@ -3,8 +3,8 @@
 > Equation reference: see [`math.md`](math.md) (CGA operators + a catalogue index
 > of the library's other formula families).
 >
-> hisab v3.5.0 — 36 math modules (3.6.0: `vecval.cyr`) and the allocation scope (`heap.cyr`) in `src/`, plus the bundle's
-> `visibility.cyr` marker, 80,513 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
+> hisab v3.5.0 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
+> plus the bundle's `visibility.cyr` marker, 85,097 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
 > 6.7.24; a consumer needs cyrius ≥ 6.7.23 (`f32` returns; the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3
 > through 3.5.0).
 
@@ -25,6 +25,9 @@ hisab (Cyrius)
 │   ├── vec4.cyr           — HVec4: 4D f64 vector, Vec3 conversion (SIMD f64v)
 │   ├── vecval.cyr         — HVec2f / HVec3f and HVec2d / HVec3d (3.6.0): f32 and f64 records by pointer, no
 │   │                        allocation, each result the float nearest its exact value
+│   ├── vecglam.cyr        — glam 0.29.3's order (3.6.0): Vec2 / Vec3 products, lengths and normalizations on
+│   │                        vecval's records, and HVec4 / HQuat / HMat3 / HMat4 in f32 and f64, glam's scalar
+│   │                        path operation for operation, trigonometry correctly rounded
 │   ├── quat.cyr           — HQuat: quaternion with slerp, rotation, axis-angle
 │   ├── mat3.cyr           — 3x3 matrix: mul, inverse, determinant, from_quat
 │   └── mat4.cyr           — 4x4 matrix: inverse, SRT, projections, look-at
@@ -156,6 +159,7 @@ took any of the others through hisab's sidecar must declare it.
 | `f64_util` | *(standalone)* |
 | `heap` | *(standalone)* |
 | `vecval` | *(standalone)* |
+| `vecglam` | `vecval` |
 | `interval` | `f64_util` `heap` |
 | `tensor` | `error` `heap` |
 | `symbolic` | `error` `heap` |

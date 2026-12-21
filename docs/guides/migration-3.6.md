@@ -63,6 +63,13 @@ it takes this tag. None calls a renamed colour function. garjan (2 calls) and na
   passed by pointer, each result the f32 nearest its exact value. Scalars come back as `f32`, so bind them typed:
   `var d: f32 = hvec2f_dot(&a, &b);`. This is what needs cyrius 6.7.23. `HVec2d`, `HVec3d` and `hvec2d_*` /
   `hvec3d_*` are the same in f64, scalars returned as `f64`.
+- `glam_vec2f_*`, `glam_vec3f_*`, and `HVec4f`, `HQuatf`, `HMat3f`, `HMat4f` with `glam_vec4f_*`, `glam_quatf_*`,
+  `glam_mat3f_*`, `glam_mat4f_*` (and every one in f64, `HVec4d` .. `glam_mat4d_*`): glam 0.29.3's own order of operations,
+  for a port whose reference results came from Rust on glam. Use these where your golden rows are glam's bits, and the
+  `hvec*` names where you want the nearest value: on (1, 2^-24, 2^-50) . (1, 1, 2^-50) `glam_vec3f_dot` gives 1 and
+  `hvec3f_dot` 1 + 2^-23. A Vec2 or Vec3 add, sub, scale, div, neg or perp has one name, `hvec*`, in either order. If your
+  port carries a transcription of glam (sharira's `src/vecmath.cyr`, impetus's `src/math3.cyr`, pravash's
+  `src/vec3.cyr`), its rows should match these bit for bit; glam's sin, cos, acos and atan2 are correctly rounded here.
 - `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`: the composite rule hisab 1.4.0 had as
   `integral_gauss_legendre(f, a, b, panels)`, now with a context word and 5 or 16 points. Its digits are not 1.4.0's: the
   sums are compensated and the order of operations is documented in its comment.

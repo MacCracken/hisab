@@ -41,8 +41,30 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   terms; elsewhere, and near a midpoint, an integer tier decides (every double is an integer times 2⁻¹⁰⁷⁶), its limbs on
   the call's stack. A length whose squares overflow is finite where the length is: (3, 4)·2¹⁰⁰⁰ gives 5·2¹⁰⁰⁰. (1 + 2⁻⁵²,
   1) × (1, 1 − 2⁻⁵³) is 2⁻⁵³ − 2⁻¹⁰⁵, where the f64 formula says 0. Against exact rationals, 40,000 rows of eight
-  families, 2 million results: 0 wrong, the same bits on aarch64. glam's own operation order (sharira) is still to come
-  in 3.6.0. [measured: scratch p62/vd/vdprobe.cyr with oracle64.py, x86_64 and aarch64, 2026-12-20]
+  families, 2 million results: 0 wrong, the same bits on aarch64. glam's own operation order is `vecglam`, below.
+  [measured: scratch p62/vd/vdprobe.cyr with oracle64.py, x86_64 and aarch64, 2026-12-20]
+- **vecglam** (new module) — glam 0.29.3's operation order, for a port whose reference is a Rust program built on glam
+  (sharira's filing; impetus and pravash carry such layers). `glam_vec2f_*` and `glam_vec3f_*`: dot, `perp_dot` / `cross`,
+  length, length_squared, length_recip, distance, distance_squared, normalize, normalize_or_zero, try_normalize. New
+  records `HVec4f`, `HQuatf` (16 bytes each), `HMat3f` (36) and `HMat4f` (64, column-major, glam's `x_axis` .. `w_axis`):
+  `glam_vec4f_*` (set, add, sub, scale, dot, the lengths, normalize, is_finite, truncate), `glam_quatf_*` (set, identity,
+  from_axis_angle, from_rotation_x / _y / _z, from_euler_xyz, to_euler_xyz, from_mat3, conjugate, inverse, neg, dot, the
+  lengths, normalize, is_finite, mul_quat, mul_vec3, slerp), `glam_mat3f_*` (from_cols, from_quat, to_euler_xyz, col,
+  mul_vec3, mul_mat3) and `glam_mat4f_*` (from_cols, from_rotation_translation, col, mul_vec4, mul_mat4,
+  transform_point3); and the same 63 at f64 (`HVec4d` .. `HMat4d`, `glam_*d_*`: glam's DVec, DQuat and DMat). **Each
+  follows glam's portable scalar path operation for operation**, cited by file and line, each operation one IEEE
+  operation of the precision: the one order that is the same on every target (glam's SSE2 and NEON types sum in other
+  orders). So its bits are glam's, not the nearest: (1, 2⁻²⁴, 2⁻⁵⁰)·(1, 1, 2⁻⁵⁰) is 1 here and 1 + 2⁻²³ in vecval. Where
+  glam's two precisions differ, each is followed: f32 `slerp` takes DirectXMath's polynomial `acos_approx` (`0x3F860A91`
+  at 0.5, where acos is `0x3F860A92`), f64 the true acos. glam's sin, cos, acos and atan2 come from the platform's libm;
+  here each is correctly rounded (ganita's `_cr` tier), as sharira's reference evaluates them. The records contract is
+  vecval's (out may be an input, nothing allocated, 0 handled), and so is the NaN rule: one set of bits on every target,
+  where x86's generated NaN has the sign bit set and aarch64's does not. A Vec2 or Vec3 function of one IEEE operation per
+  component (add, scale, ...) gives the same bits in either order and keeps its one name in vecval. Against a second
+  transcription of glam's source (each f32 operation rounded exactly in integers, MPFR's trigonometry): 189,000 rows at
+  each precision, 0 mismatches, the same bits on aarch64; sharira's own transcription agrees on the 88,838 and 88,852
+  finite rows of the 31 functions it has. [measured: scratch p6b/g/probe.cyr and probe64.cyr with oracle_glam.py and
+  xcheck.py, x86_64 and aarch64, 2026-12-20]
 - **calc** — `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, the composite Gauss-Legendre rule with a
   context word (brahmanda's filing): 5 or 16 points a panel, `f` called as `f(ctx, x)`, nothing allocated, and an
   integrand may call it again. The 16 nodes and weights are each the double nearest the exact value, certified two ways
@@ -147,6 +169,17 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   [measured: scratch ab3 runs of tests/hisab.bcyr, five interleaved rounds on one core at load 1.6 to 7.8, 2026-12-20]
 - **Short direct transforms are 2.3 to 3.1 times faster** than in the second part: `num_dst` of 14 values 5.7 → 1.8 µs, `num_dct` of
   12 4.2 → 1.8. [measured: scratch p3/dst.cyr, fastest of 15,000 calls, load 5.6, 2026-12-20]
+- **glam's order costs what its operations cost, and nothing already in the library moved** (6a-2 against 6b: geometric
+  mean 1.001 over the 537 shared rows; three interleaved rounds on one core, every run started on an idle machine).
+  [measured: scratch ab/run2.sh, a47fb59 against the 6b tree (binary D, identical to its bench), 2026-12-20]
+  - f32: `glam_quatf_mul_quat` 18.2 ns, `_mul_vec3` 21.1, `glam_mat4f_mul_mat4` 83.5, `_transform_point3` 12.8,
+    `_from_rotation_translation` 53.7, `glam_vec3f_dot` 16.8 (vecval's correctly rounded one: 48.6), `_normalize` 42.4. f64:
+    the quaternion product 18.0, the Mat4 product 82.8, `_from_rotation_translation` 49.0.
+  - The functions that call trigonometry cost far more, because each sine, cosine and arc tangent is correctly rounded:
+    `slerp` 409 ns at f32 and 463 at f64, `from_euler_xyz` 296, `to_euler_xyz` 289.
+  - The module sits last in `[lib]`. Placed beside vecval it moved the code of the modules after it, and rows this release
+    does not touch read slower (`m4_transform_x64` 2,552 → 3,031 ns); last, that row reads 2,611. A few shared rows still
+    differ by 5 to 13 % either way (`spatial_hash_query_2k` slower, `ease_in_out` faster) with no code of theirs changed.
 - **The value-type vectors cost more than the formula evaluated plainly, and the f32 tier's common path got cheaper**
   (6a-1 against 6a-2: geometric mean 0.994 over the 527 shared rows; five interleaved rounds on one core, every run
   started on an idle machine). [measured: scratch ab/run.sh and cmp.py, 7105e63 against the 6a-2 tree, 2026-12-20]

@@ -65,6 +65,25 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   each precision, 0 mismatches, the same bits on aarch64; sharira's own transcription agrees on the 88,838 and 88,852
   finite rows of the 31 functions it has. [measured: scratch p6b/g/probe.cyr and probe64.cyr with oracle_glam.py and
   xcheck.py, x86_64 and aarch64, 2026-12-20]
+- **linalg_ext** — `least_squares_poly(xs, ys, n, degree, out_coeffs, scratch)`, the polynomial that minimises the sum of
+  squares, coefficients lowest degree first (pramana's filing; hisab 1.4.0 had one by modified Gram-Schmidt on the raw
+  powers of x). It moves and scales x exactly, fits Forsythe's orthogonal polynomials in double-double, refines from the
+  true residual and rounds each coefficient once; a running bound refuses what double-double cannot certify. Nothing is
+  allocated: 8 n + 12 (degree + 1) words of the caller's scratch. Against the exact minimiser in rational arithmetic, over
+  2,400 fits of twelve families, degrees 0 to 12, every coefficient of the 2,118 fits returned is the nearest double
+  except one that is exactly 0 and is lost moving back to x, which comes back tiny; the rest are 239 singular sets (fewer
+  than degree + 1 distinct points, counted, not judged by a threshold), 10 true overflows and 33 refusals. Over 20,000
+  fits to points clustered on purpose, none of the 15,406 returned is off. NIST's Wampler1 gives its six certified 1s
+  exactly. [measured: scratch p7/judge.py, j2.py and fam7.py, 2026-12-21]
+- **linalg_ext** — `eigen_symmetric_tol(A, n, tol, max_sweeps, out_vals, out_vecs, scratch)`, cyclic Jacobi with a
+  tolerance and a budget, on flat row-major arrays, allocating nothing (pramana's filing). tol is relative, |a_pq| against
+  sqrt|a_pp| sqrt|a_qq|, so scaling A changes nothing (1.4.0's was tol^2, absolute); 0 asks for all a double allows. It
+  returns `Ok(sweeps)`, or `Err(HSB_ERR_NO_CONVERGENCE)` with the last sweep's values written when the budget ran out, which
+  1.4.0 did not say. Pairs come by descending |lambda|, a positive value before a negative of equal modulus, vectors in
+  columns, and only the upper triangle is read. At tol = 0, over 1,000 matrices of ten families: vectors orthonormal to 4.2 eps,
+  residuals under 4 eps of the largest eigenvalue and graded positive definite eigenvalues within 3.6 eps of themselves;
+  in the family near 2^-1040, where the subnormal grid is coarser than that, each eigenvalue is the nearest double.
+  [measured: scratch p7/judge.py, exact residuals and a 60-digit Jacobi, 2026-12-21]
 - **calc** — `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`, the composite Gauss-Legendre rule with a
   context word (brahmanda's filing): 5 or 16 points a panel, `f` called as `f(ctx, x)`, nothing allocated, and an
   integrand may call it again. The 16 nodes and weights are each the double nearest the exact value, certified two ways
@@ -169,6 +188,12 @@ The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6
   [measured: scratch ab3 runs of tests/hisab.bcyr, five interleaved rounds on one core at load 1.6 to 7.8, 2026-12-20]
 - **Short direct transforms are 2.3 to 3.1 times faster** than in the second part: `num_dst` of 14 values 5.7 → 1.8 µs, `num_dct` of
   12 4.2 → 1.8. [measured: scratch p3/dst.cyr, fastest of 15,000 calls, load 5.6, 2026-12-20]
+- **The certified polynomial fit costs about 13 times a plain one; the budgeted Jacobi is faster than `eigen_symmetric`.** A
+  degree-4 fit to 40 points: `least_squares_poly` 103 µs, ganita's Householder on the raw powers 8.0. A dense symmetric
+  12 x 12: `eigen_symmetric_tol` 79 µs at tol = 0 and 55 at 1e-5, `eigen_symmetric` 104. Medians of three rounds, spread
+  6 to 11 %: other work ran beside them. No existing source line changed (451 added, 0 removed), and the 551 shared rows
+  have a median ratio of 0.998, but one binary's own rounds differed by 9 %, so they resolve nothing finer.
+  [measured: scratch ab/run3.sh, 5ccc047 against the part 7 tree, 2026-12-21]
 - **glam's order costs what its operations cost, and nothing already in the library moved** (6a-2 against 6b: geometric
   mean 1.001 over the 537 shared rows; three interleaved rounds on one core, every run started on an idle machine).
   [measured: scratch ab/run2.sh, a47fb59 against the 6b tree (binary D, identical to its bench), 2026-12-20]

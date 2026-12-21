@@ -1,6 +1,8 @@
 # hisab 3.5 has no polynomial least squares: 1.4.0's `least_squares_poly` has no Cyrius counterpart, and ganita's general solver differs and allocates — open
 
-**Status:** 🟡 **OPEN** (feature request) — checked against hisab 3.5.0 and ganita 1.2.15 (cyrius 6.7.18), 2026-11-15.
+**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (2026-12-21): `least_squares_poly(xs, ys, n, degree, out_coeffs, scratch)`, lowest
+degree first, into caller storage, by the better-conditioned method the filing preferred (orthogonal polynomials in
+double-double), each coefficient the nearest double or the fit refused. Archived at the 3.6.0 close.
 **Filed:** 2026-11-15, from pramana's Rust → Cyrius port, probe P5 (`pramana/scripts/probes/p5_linalg.cyr` against its
 Rust twin on hisab 1.4.0; write-up `pramana/docs/development/port-parity.md` §6.1).
 **Reporter:** pramana 2.0.0 port (conversion ledger L5; `pramana/docs/development/pramana-port-plan.md` §10).

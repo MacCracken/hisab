@@ -70,6 +70,12 @@ it takes this tag. None calls a renamed colour function. garjan (2 calls) and na
   `hvec3f_dot` 1 + 2^-23. A Vec2 or Vec3 add, sub, scale, div, neg or perp has one name, `hvec*`, in either order. If your
   port carries a transcription of glam (sharira's `src/vecmath.cyr`, impetus's `src/math3.cyr`, pravash's
   `src/vec3.cyr`), its rows should match these bit for bit; glam's sin, cos, acos and atan2 are correctly rounded here.
+- `least_squares_poly(xs, ys, n, degree, out_coeffs, scratch)`: 1.4.0's polynomial fit, coefficients lowest degree first, into
+  your storage. Its digits are not 1.4.0's: each coefficient is the double nearest the exact one, so re-bound golden rows
+  taken from Gram-Schmidt. Fewer than degree + 1 distinct xs is `Err(HSB_ERR_SINGULAR_MATRIX)`.
+- `eigen_symmetric_tol(A, n, tol, max_sweeps, out_vals, out_vecs, scratch)`: Jacobi with your budget and storage. ⚠ From
+  1.4.0's `eigen_symmetric(a, tol, max_iter)`: vectors are COLUMNS here, rows there; tol is relative, so pass 0 where you
+  passed 1e-12 (which meant |a_pq| <= 1e-24); and a spent budget is `Err(HSB_ERR_NO_CONVERGENCE)`, the values still written.
 - `calc_integral_gauss_legendre(f, ctx, a, b, points, panels, out)`: the composite rule hisab 1.4.0 had as
   `integral_gauss_legendre(f, a, b, panels)`, now with a context word and 5 or 16 points. Its digits are not 1.4.0's: the
   sums are compensated and the order of operations is documented in its comment.

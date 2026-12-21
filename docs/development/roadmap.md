@@ -31,19 +31,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 ## Current — v3.5.0
 
 **Status**:
-- Suite **16774** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2483, edge_cases 2040, abuse 2759.
-- Constant gate **610/610** (55 skipped), read exactly: hex enum members, function-local constants and
+- Suite **16808** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2209, modules_d 2517, edge_cases 2040, abuse 2759.
+- Constant gate **614/614** (55 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **942** declarations (1168 gate probes; all 1808 non-public probes refused),
+- Public surface **944** declarations (1170 gate probes; all 1818 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **551** benchmarks.
+- **556** benchmarks.
 - **38** modules in `[lib]` (37 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,228 lines, 4,413,276 B; its sidecar names 9
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,679 lines, 4,434,496 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (893 of 893); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (895 of 895); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -155,11 +155,12 @@ pramana and sharira carry transcriptions and convert when they can. tara waits f
    [measured: scratch f32r.cyr from dirs pinned to 6.7.22, 6.7.23 and 6.7.24, 2026-12-20]
 2. **`eigen_symmetric` with a tolerance, a sweep budget and caller scratch** (API; pramana L6),
    [`issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md`](issues/2026-11-15-eigen-symmetric-no-tolerance-budget-or-caller-scratch.md):
-   it reports whether it converged and leaves nothing on the heap, and the order of the pairs is documented.
+   **landed** as `eigen_symmetric_tol`: a relative tolerance, a budget in sweeps, `n^2` words of the caller's scratch, the
+   order documented, and `Err(HSB_ERR_NO_CONVERGENCE)` with the last sweep's values where the budget runs out.
 3. **Polynomial least squares** (API; pramana L5),
-   [`issues/2026-11-15-no-polynomial-least-squares.md`](issues/2026-11-15-no-polynomial-least-squares.md): coefficients lowest
-   degree first, into caller storage, by a documented method. A better-conditioned one than 1.4.0's is the more useful,
-   and pramana re-bounds its rows.
+   [`issues/2026-11-15-no-polynomial-least-squares.md`](issues/2026-11-15-no-polynomial-least-squares.md): **landed** as
+   `least_squares_poly`: lowest degree first, into caller storage, by orthogonal polynomials in double-double, each
+   coefficient the double nearest the exact one or refused. pramana re-bounds its rows.
 
 If the release has to go out early, row 1 is a port's gate and 2 and 3 are not.
 

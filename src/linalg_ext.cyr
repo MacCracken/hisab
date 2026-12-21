@@ -7190,6 +7190,457 @@ public fn eigen_symmetric(A, n, out_vals, out_vecs) {
     return Ok(0);
 }
 
+# ---- eigen_symmetric_tol (3.6.0) ----
+# The largest double below which nothing is asked of a pair: 2^-53 where tol is smaller.
+fn _lext_jtol(tol) {
+    if (f64_gt(tol, 0x3CA0000000000000) == 1) { return tol; }   # 2^-53
+    return 0x3CA0000000000000;   # 2^-53
+}
+
+# 1 when the pair (p, q) of the symmetric W (row-major n x n) passes Demmel and Veselic's relative test,
+# |a_pq| <= tolu sqrt|a_pp| sqrt|a_qq|; a zero a_pq always does.
+fn _lext_jsmall(W, n, p, q, tolu) {
+    var app = load64(W + (p * n + p) * 8);
+    var aqq = load64(W + (q * n + q) * 8);
+    var thr = f64_mul(tolu, f64_mul(f64_sqrt(f64_abs(app)), f64_sqrt(f64_abs(aqq))));
+    return f64_le(f64_abs(load64(W + (p * n + q) * 8)), thr);
+}
+
+# Orders the n eigenvalues at vals by descending |lambda|, a pair of equal modulus with the positive one
+# first, the columns of the row-major n x n vecs carried along. O(n^2), on an O(n^3) decomposition.
+fn _lext_jorder(vals, vecs, n) {
+    for (var i = 0; i < n - 1; i = i + 1) {
+        var m = i;
+        for (var j = i + 1; j < n; j = j + 1) {
+            var a = f64_abs(load64(vals + j * 8));
+            var b = f64_abs(load64(vals + m * 8));
+            if (f64_gt(a, b) == 1) {
+                m = j;
+            } elif (f64_eq(a, b) == 1 && f64_gt(load64(vals + j * 8), load64(vals + m * 8)) == 1) {
+                m = j;
+            }
+        }
+        if (m != i) {
+            var t = load64(vals + i * 8);
+            store64(vals + i * 8, load64(vals + m * 8));
+            store64(vals + m * 8, t);
+            for (var r = 0; r < n; r = r + 1) {
+                var u = load64(vecs + (r * n + i) * 8);
+                store64(vecs + (r * n + i) * 8, load64(vecs + (r * n + m) * 8));
+                store64(vecs + (r * n + m) * 8, u);
+            }
+        }
+    }
+    return 0;
+}
+
+# Symmetric eigendecomposition by cyclic Jacobi with the caller's tolerance, sweep budget and storage: nothing
+# is allocated, no state is kept, and it is safe on several threads at once (pramana's filing, 2026-11-15).
+# A:          n x n f64s, flat, row-major. Only the upper triangle (column >= row) is read: the matrix decomposed is the
+#             symmetric one it defines. A is not written unless out_vecs is A.
+# tol:        finite and >= 0. A sweep visits the pairs p < q row by row and rotates each with |a_pq| > tol sqrt|a_pp|
+#             sqrt|a_qq|, the entries as they then stand (Demmel and Veselic's test, relative: scaling A changes
+#             nothing). A tol under 2^-53, 0 included, counts as 2^-53, all doubles allow.
+# max_sweeps: >= 0; at most this many sweeps that rotate, so at most max_sweeps n (n - 1) / 2 rotations of O(n) each.
+# out_vals:   n f64s: the eigenvalues, BY DESCENDING |lambda|, two of equal modulus with the positive one first. (A
+#             pair +-lambda has moduli that rounding may order either way.)
+# out_vecs:   n x n f64s, row-major: eigenvector k, unit length, in COLUMN k, as in eigen_symmetric and eigen_qr
+#             (hisab 1.4.0 returned them as rows). It may be A, and is the vectors' working storage.
+# scratch:    n * n f64s, overlapping nothing else.
+# Returns:    Ok(sweeps that rotated) when every pair passes the test. Then each eigenvalue is within (n - 1) tol of
+#             the largest |a_ii| of the rotated matrix, and for a positive definite A within (n - 1) tol of ITSELF,
+#             past a few eps |lambda|_max of rounding.
+#             Err(HSB_ERR_NO_CONVERGENCE) when the budget ran out first: out_vals and out_vecs then hold the last
+#             sweep's approximation, ordered (hisab 1.4.0 returned it without saying).
+#             Err(HSB_ERR_INVALID_INPUT), nothing written but scratch: a null pointer, n <= 0 or n^2 words past the
+#             address space, tol negative, NaN or infinite, max_sweeps < 0, a NaN or infinite entry in the triangle.
+#             Err(HSB_ERR_OUT_OF_RANGE): an eigenvalue past DBL_MAX; out_vals is not written, out_vecs holds the
+#             vectors, unordered.
+# Coming from hisab 1.4.0's eigen_symmetric(a, tol, max_iter): its tol was compared as |a_pq| > tol^2, absolute, so
+# its 1e-12 asked for nearly all a double holds on a matrix near 1. Pass 0 for that. eigen_symmetric (above) runs
+# another pivot order, so the two agree within their errors, not to the bit.
+#must_use
+public fn eigen_symmetric_tol(A, n, tol, max_sweeps, out_vals, out_vecs, scratch) {
+    if (A == 0 || out_vals == 0 || out_vecs == 0 || scratch == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (n <= 0 || max_sweeps < 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (n > (0x7FFF_FFFF_FFFF_FFFF / 8) / n) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (f64_ge(tol, 0) == 0 || f64_lt(tol, F64_POS_INF) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var W = scratch;
+    var mx = f64_from(0);
+    for (var i = 0; i < n; i = i + 1) {
+        for (var j = i; j < n; j = j + 1) {
+            var a = load64(A + (i * n + j) * 8);
+            var aa = f64_abs(a);
+            if (f64_lt(aa, F64_POS_INF) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+            if (f64_gt(aa, mx) == 1) { mx = aa; }
+            store64(W + (i * n + j) * 8, a);
+            store64(W + (j * n + i) * 8, a);
+        }
+    }
+    for (var z = 0; z < n * n; z = z + 1) { store64(out_vecs + z * 8, f64_from(0)); }
+    for (var d = 0; d < n; d = d + 1) { store64(out_vecs + (d * n + d) * 8, F64_ONE); }
+    # _lext_jacobi's scaling: up into [1, 2) below 2^-500, down when n max|a_ij| would pass 2^1020
+    var k = 0;
+    if (f64_gt(mx, 0) == 1) {
+        var lgn = 0;
+        while ((1 << lgn) < n) { lgn = lgn + 1; }
+        var ex = _lext_xexp(mx);
+        if (ex <= 0 - 500) { k = 1 - ex; }
+        if (ex + lgn > 1020) { k = 1020 - lgn - ex; }
+        if (k != 0) {
+            for (var w = 0; w < n * n; w = w + 1) { store64(W + w * 8, _lext_pow2mul(load64(W + w * 8), k)); }
+        }
+    }
+    var tolu = _lext_jtol(tol);
+    var sweeps = 0;
+    var left = 1;
+    while (left > 0 && sweeps < max_sweeps) {
+        left = 0;
+        for (var p = 0; p < n - 1; p = p + 1) {
+            for (var q = p + 1; q < n; q = q + 1) {
+                if (_lext_jsmall(W, n, p, q, tolu) == 0) {
+                    left = left + 1;
+                    _lext_jrot(W, out_vecs, n, p, q);
+                }
+            }
+        }
+        if (left > 0) { sweeps = sweeps + 1; }
+    }
+    if (left > 0) {
+        # the budget is spent: converged all the same when what stands passes
+        left = 0;
+        for (var p2 = 0; p2 < n - 1; p2 = p2 + 1) {
+            for (var q2 = p2 + 1; q2 < n; q2 = q2 + 1) {
+                if (_lext_jsmall(W, n, p2, q2, tolu) == 0) { left = left + 1; }
+            }
+        }
+    }
+    for (var e = 0; e < n; e = e + 1) {
+        var lam = load64(W + (e * n + e) * 8);
+        if (k != 0) { lam = _lext_pow2mul(lam, 0 - k); }
+        if (f64_lt(f64_abs(lam), F64_POS_INF) == 0) { return Err(HSB_ERR_OUT_OF_RANGE); }
+        store64(W + e * 8, lam);   # word e lies at or before every diagonal entry still to read
+    }
+    for (var e2 = 0; e2 < n; e2 = e2 + 1) { store64(out_vals + e2 * 8, load64(W + e2 * 8)); }
+    _lext_jorder(out_vals, out_vecs, n);
+    if (left > 0) { return Err(HSB_ERR_NO_CONVERGENCE); }
+    return Ok(sweeps);
+}
+
+# ---- least_squares_poly (3.6.0) ----
+# Double-doubles as two words (hi, lo), hi = fl(hi + lo). Each result is within 2^-100 of its operands' magnitudes
+# (Dekker's product, Knuth's sum); o may be x or y.
+fn _lext_dd_add(x, y, o) {
+    var s: i64[2];
+    var t: i64[2];
+    _lext_two_sum(load64(x), load64(y), &s);
+    _lext_two_sum(load64(x + 8), load64(y + 8), &t);
+    var c = f64_add(load64(&s + 8), load64(&t));
+    var v = f64_add(load64(&s), c);
+    var w = f64_add(f64_sub(c, f64_sub(v, load64(&s))), load64(&t + 8));
+    var hi = f64_add(v, w);
+    store64(o, hi);
+    store64(o + 8, f64_sub(w, f64_sub(hi, v)));
+    return o;
+}
+
+fn _lext_dd_mul(x, y, o) {
+    var p: i64[2];
+    var xh = load64(x);
+    var yh = load64(y);
+    _lext_two_prod(xh, yh, &p);
+    var c = f64_add(load64(&p + 8), f64_add(f64_mul(xh, load64(y + 8)), f64_mul(load64(x + 8), yh)));
+    var hi = f64_add(load64(&p), c);
+    store64(o, hi);
+    store64(o + 8, f64_sub(c, f64_sub(hi, load64(&p))));
+    return o;
+}
+
+# o <- o + x y, and o <- o - x y
+fn _lext_dd_acc(x, y, o) {
+    var t: i64[2];
+    _lext_dd_mul(x, y, &t);
+    return _lext_dd_add(o, &t, o);
+}
+fn _lext_dd_dec(x, y, o) {
+    var t: i64[2];
+    _lext_dd_mul(x, y, &t);
+    store64(&t, f64_neg(load64(&t)));
+    store64(&t + 8, f64_neg(load64(&t + 8)));
+    return _lext_dd_add(o, &t, o);
+}
+
+# o <- x / y: three quotient digits, each from the remainder the one before leaves
+fn _lext_dd_div(x, y, o) {
+    var r: i64[2];
+    var q: i64[2];
+    var acc: i64[2];
+    store64(&r, load64(x));
+    store64(&r + 8, load64(x + 8));
+    store64(&acc, 0);
+    store64(&acc + 8, 0);
+    for (var i = 0; i < 3; i = i + 1) {
+        store64(&q, f64_div(load64(&r), load64(y)));
+        store64(&q + 8, 0);
+        _lext_dd_dec(&q, y, &r);
+        _lext_dd_add(&acc, &q, &acc);
+    }
+    store64(o, load64(&acc));
+    store64(o + 8, load64(&acc + 8));
+    return o;
+}
+
+# o <- the monic recurrence's next value, (s - al) p - be pp (every operand a double-double)
+fn _lext_lsp_next(s, al, p, be, pp, o) {
+    var d: i64[2];
+    var r: i64[2];
+    store64(&d, f64_neg(load64(al)));
+    store64(&d + 8, f64_neg(load64(al + 8)));
+    _lext_dd_add(s, &d, &d);
+    _lext_dd_mul(&d, p, &r);
+    _lext_dd_dec(be, pp, &r);
+    store64(o, load64(&r));
+    store64(o + 8, load64(&r + 8));
+    return o;
+}
+
+# 1 when xs holds at least m distinct values (-0 and +0 are one), found: m words of scratch
+fn _lext_lsp_distinct(xs, n, m, found) {
+    var c = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load64(xs + i * 8);
+        var seen = 0;
+        for (var j = 0; j < c; j = j + 1) { if (f64_eq(load64(found + j * 8), x) == 1) { seen = 1; } }
+        if (seen == 0) {
+            store64(found + c * 8, x);
+            c = c + 1;
+            if (c == m) { return 1; }
+        }
+    }
+    return 0;
+}
+
+# The polynomial a_0 + a_1 x + ... + a_d x^d that minimises sum_i (y_i - P(x_i))^2 (pramana's filing, 2026-11-15; hisab
+# 1.4.0 had one by modified Gram-Schmidt on the raw powers of x). Nothing is allocated, no state is kept, and it is
+# safe on several threads at once.
+# xs, ys:     n f64s each. degree: d, 0 <= d < n.
+# out_coeffs: d + 1 f64s, a_0 (the constant) FIRST; written only on Ok, last of all, so it may be xs or ys.
+# scratch:    8 n + 12 (d + 1) f64s, overlapping nothing else.
+# Returns Ok(0), or Err, nothing written but scratch:
+#   HSB_ERR_INVALID_INPUT:   a null pointer, n <= 0, degree < 0 or >= n, a NaN or infinite x or y;
+#   HSB_ERR_SINGULAR_MATRIX: fewer than d + 1 distinct xs, so the minimiser is not unique (counted exactly);
+#   HSB_ERR_NO_CONVERGENCE:  the xs are so clustered for this degree that double-double cannot certify the fit;
+#   HSB_ERR_OUT_OF_RANGE:    a coefficient past DBL_MAX.
+# METHOD, in double-double. x is moved by the midpoint of its range and scaled by a power of two to s, max|s| in
+# [1, 2), exactly; y is scaled by a power of two. Forsythe's orthogonal polynomials, p_0 = 1 and
+# p_{j+1} = (s - al_j) p_j - be_j p_{j-1} with al_j = <s p_j, p_j> / <p_j, p_j> and be_j = <p_j, p_j> /
+# <p_{j-1}, p_{j-1}>, carry their own coefficients in s; the fit takes c_j = <r, p_j> / <p_j, p_j> from the running
+# residual r. The residual is then formed again from the coefficients and fitted again until a pass changes them
+# by less than 2^-60. Last the polynomial is moved back to x (Taylor shift) and each coefficient rounded once.
+# ACCURACY. In s, each coefficient is within 2^-60 of max(max|y|, the largest coefficient), or the call is refused:
+# a running bound on the recurrence's rounding, times the residual the fit leaves, says so. Moving back to x adds
+# 2^-100 of the shift's largest term. A coefficient that is not lost in that cancellation is the double nearest the
+# exact least-squares one, or the one beside it.
+#must_use
+public fn least_squares_poly(xs, ys, n, degree, out_coeffs, scratch) {
+    if (xs == 0 || ys == 0 || out_coeffs == 0 || scratch == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (n <= 0 || degree < 0 || degree >= n) { return Err(HSB_ERR_INVALID_INPUT); }
+    var m = degree + 1;
+    var xmax = f64_from(0);
+    var ymax = f64_from(0);
+    for (var i = 0; i < n; i = i + 1) {
+        var ax = f64_abs(load64(xs + i * 8));
+        var ay = f64_abs(load64(ys + i * 8));
+        if (f64_lt(ax, F64_POS_INF) == 0 || f64_lt(ay, F64_POS_INF) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+        if (f64_gt(ax, xmax) == 1) { xmax = ax; }
+        if (f64_gt(ay, ymax) == 1) { ymax = ay; }
+    }
+    if (_lext_lsp_distinct(xs, n, m, scratch) == 0) { return Err(HSB_ERR_SINGULAR_MATRIX); }
+    var S = scratch;               # s_i
+    var R = S + n * 16;            # the residual
+    var p = R + n * 16;            # p_j at the points, and p_{j-1}
+    var pp = p + n * 16;
+    var C = pp + n * 16;           # the fit's coefficients in s
+    var P = C + m * 16;            # p_j's coefficients in s, and p_{j-1}'s
+    var PP = P + m * 16;
+    var AL = PP + m * 16;          # al_j, be_j, <p_j, p_j>
+    var BE = AL + m * 16;
+    var GA = BE + m * 16;
+    # s = (x 2^-ex - x0) 2^-et, exactly but for an x under 2^-1022 of the largest
+    var ex = 0;
+    if (f64_gt(xmax, 0) == 1) { ex = _lext_xexp(xmax) - 1; }
+    var ey = _lext_xexp(ymax) - 1;
+    var lo = F64_POS_INF;
+    var hi = f64_neg(F64_POS_INF);
+    for (var i1 = 0; i1 < n; i1 = i1 + 1) {
+        var X = _lext_pow2mul(load64(xs + i1 * 8), 0 - ex);
+        store64(S + i1 * 16, X);
+        if (f64_lt(X, lo) == 1) { lo = X; }
+        if (f64_gt(X, hi) == 1) { hi = X; }
+    }
+    var x0 = f64_mul(f64_add(lo, hi), F64_HALF);
+    var tm = f64_from(0);
+    for (var i2 = 0; i2 < n; i2 = i2 + 1) {
+        _lext_two_sum(load64(S + i2 * 16), f64_neg(x0), S + i2 * 16);
+        var at = f64_abs(load64(S + i2 * 16));
+        if (f64_gt(at, tm) == 1) { tm = at; }
+    }
+    var et = 0;
+    if (f64_gt(tm, 0) == 1) { et = _lext_xexp(tm) - 1; }
+    var sc = (1023 - et) << 52;
+    for (var i3 = 0; i3 < 2 * n; i3 = i3 + 1) { store64(S + i3 * 8, f64_mul(load64(S + i3 * 8), sc)); }
+    tm = f64_mul(tm, sc);
+    for (var z1 = 0; z1 < 2 * m; z1 = z1 + 1) { store64(C + z1 * 8, 0); }
+    var nf = f64_from(n);
+    var u = 0x39B0000000000000;    # 2^-100
+    # The certificate: k1 max|r| + k2 sum|c_k| tm^k bounds what rounding can move a coefficient in s. k1 is the
+    # recurrence's error in p_j against the residual, k2 the residual's own. Dropping k2 let 13 of 20,000 clustered
+    # fits back outside 2^-60, one by 53 times; with both, none of the 15,406 returned was outside. The inner
+    # products' rounding, n 2^-100 of max|r|, is under 2^-60 for any n that fits in memory and is left out.
+    # [measured: scratch p7/fam7.py, Fraction oracle, 2026-12-21]
+    var k1 = f64_from(0);
+    var k2 = f64_from(0);
+    var goal = 0x3C30000000000000;   # 2^-60
+    var pass = 0;
+    while (1 == 1) {
+        # the residual, from the coefficients: y - P(s), Horner
+        for (var i4 = 0; i4 < n; i4 = i4 + 1) {
+            var h: i64[2];
+            store64(&h, 0);
+            store64(&h + 8, 0);
+            if (pass > 0) {
+                for (var k = m - 1; k >= 0; k = k - 1) {
+                    _lext_dd_mul(&h, S + i4 * 16, &h);
+                    _lext_dd_add(&h, C + k * 16, &h);
+                }
+            }
+            var yv: i64[2];
+            store64(&yv, _lext_pow2mul(load64(ys + i4 * 8), 0 - ey));
+            store64(&yv + 8, 0);
+            store64(&h, f64_neg(load64(&h)));
+            store64(&h + 8, f64_neg(load64(&h + 8)));
+            _lext_dd_add(&yv, &h, R + i4 * 16);
+            store64(p + i4 * 16, F64_ONE);
+            store64(p + i4 * 16 + 8, 0);
+            store64(pp + i4 * 16, 0);
+            store64(pp + i4 * 16 + 8, 0);
+        }
+        for (var z2 = 0; z2 < 2 * m; z2 = z2 + 1) {
+            store64(P + z2 * 8, 0);
+            store64(PP + z2 * 8, 0);
+        }
+        store64(P, F64_ONE);
+        var chg = f64_from(0);     # how far this pass moves any coefficient
+        var ej = f64_from(0);      # the rounding in p_j's values, and in p_{j-1}'s
+        var ejp = f64_from(0);
+        var njp = f64_from(0);
+        for (var j = 0; j < m; j = j + 1) {
+            var al = AL + j * 16;
+            var be = BE + j * 16;
+            var ga = GA + j * 16;
+            var t: i64[2];
+            var g: i64[2];
+            var aj = f64_from(0);
+            for (var k3 = 0; k3 <= j; k3 = k3 + 1) { aj = f64_add(aj, f64_abs(load64(P + k3 * 16))); }
+            if (pass == 0) {
+                var nj = f64_from(0);
+                store64(&g, 0);
+                store64(&g + 8, 0);
+                store64(al, 0);
+                store64(al + 8, 0);
+                for (var i5 = 0; i5 < n; i5 = i5 + 1) {
+                    var pi5 = p + i5 * 16;
+                    _lext_dd_mul(pi5, pi5, &t);
+                    _lext_dd_add(&g, &t, &g);
+                    _lext_dd_acc(S + i5 * 16, &t, al);
+                    if (f64_gt(f64_abs(load64(pi5)), nj) == 1) { nj = f64_abs(load64(pi5)); }
+                }
+                store64(ga, load64(&g));
+                store64(ga + 8, load64(&g + 8));
+                _lext_dd_div(al, ga, al);
+                store64(be, 0);
+                store64(be + 8, 0);
+                if (j > 0) { _lext_dd_div(ga, ga - 16, be); }
+                var fac = f64_div(f64_mul(nf, aj), load64(ga));
+                k1 = f64_add(k1, f64_mul(fac, ej));
+                k2 = f64_add(k2, f64_mul(fac, f64_mul(f64_mul(u, f64_from(m)), nj)));
+                var ra = f64_add(tm, f64_abs(load64(al)));
+                var bb = f64_abs(load64(be));
+                var en = f64_add(f64_mul(ra, f64_add(ej, f64_mul(u, nj))), f64_mul(bb, f64_add(ejp, f64_mul(u, njp))));
+                ejp = ej;
+                ej = en;
+                njp = nj;
+            }
+            store64(&g, 0);
+            store64(&g + 8, 0);
+            for (var i6 = 0; i6 < n; i6 = i6 + 1) { _lext_dd_acc(R + i6 * 16, p + i6 * 16, &g); }
+            _lext_dd_div(&g, ga, &g);
+            chg = f64_add(chg, f64_mul(f64_abs(load64(&g)), aj));
+            for (var k4 = 0; k4 <= j; k4 = k4 + 1) { _lext_dd_acc(&g, P + k4 * 16, C + k4 * 16); }
+            for (var i7 = 0; i7 < n; i7 = i7 + 1) {
+                _lext_dd_dec(&g, p + i7 * 16, R + i7 * 16);
+                if (j < degree) { _lext_lsp_next(S + i7 * 16, al, p + i7 * 16, be, pp + i7 * 16, pp + i7 * 16); }
+            }
+            if (j < degree) {
+                # p_{j+1}'s coefficients, from the top: (s - al) P - be PP, into PP
+                for (var k5 = j + 1; k5 >= 0; k5 = k5 - 1) {
+                    var c: i64[2];
+                    store64(&c, 0);
+                    store64(&c + 8, 0);
+                    if (k5 > 0) {
+                        store64(&c, load64(P + k5 * 16 - 16));
+                        store64(&c + 8, load64(P + k5 * 16 - 8));
+                    }
+                    _lext_dd_dec(al, P + k5 * 16, &c);
+                    _lext_dd_dec(be, PP + k5 * 16, &c);
+                    store64(PP + k5 * 16, load64(&c));
+                    store64(PP + k5 * 16 + 8, load64(&c + 8));
+                }
+                var sw = p;
+                p = pp;
+                pp = sw;
+                sw = P;
+                P = PP;
+                PP = sw;
+            }
+        }
+        var top = F64_ONE;         # max(1, the largest |c_k|): y was scaled to max|y| in [1, 2)
+        var hs = f64_from(0);
+        for (var k6 = m - 1; k6 >= 0; k6 = k6 - 1) {
+            var ac = f64_abs(load64(C + k6 * 16));
+            if (f64_gt(ac, top) == 1) { top = ac; }
+            hs = f64_add(f64_mul(hs, tm), ac);
+        }
+        pass = pass + 1;
+        if (f64_le(chg, f64_mul(goal, top)) == 1) {
+            var rm = f64_from(0);
+            for (var i8 = 0; i8 < n; i8 = i8 + 1) {
+                if (f64_gt(f64_abs(load64(R + i8 * 16)), rm) == 1) { rm = f64_abs(load64(R + i8 * 16)); }
+            }
+            var err = f64_add(f64_mul(k1, rm), f64_mul(k2, hs));
+            if (f64_le(err, f64_mul(goal, top)) == 0) { return Err(HSB_ERR_NO_CONVERGENCE); }
+            break;
+        }
+        if (pass >= 8) { return Err(HSB_ERR_NO_CONVERGENCE); }
+    }
+    # back to x: P(w - v) with w = x 2^-(ex + et), v = x0 2^-et
+    var v: i64[2];
+    store64(&v, f64_neg(f64_mul(x0, sc)));
+    store64(&v + 8, 0);
+    if (f64_eq(x0, 0) == 0) {
+        for (var i9 = 0; i9 < degree; i9 = i9 + 1) {
+            for (var k7 = degree - 1; k7 >= i9; k7 = k7 - 1) { _lext_dd_acc(&v, C + k7 * 16 + 16, C + k7 * 16); }
+        }
+    }
+    for (var k8 = 0; k8 < m; k8 = k8 + 1) {
+        var a = f64_add(_lext_pow2mul(load64(C + k8 * 16), ey - k8 * (ex + et)), 0);
+        if (f64_lt(f64_abs(a), F64_POS_INF) == 0) { return Err(HSB_ERR_OUT_OF_RANGE); }
+        store64(C + k8 * 8, a);    # word k is at or before every pair still to read
+    }
+    for (var k9 = 0; k9 < m; k9 = k9 + 1) { store64(out_coeffs + k9 * 8, load64(C + k9 * 8)); }
+    return Ok(0);
+}
+
 # ================================================================
 # Section 5 -- Lyapunov Exponent
 # ================================================================

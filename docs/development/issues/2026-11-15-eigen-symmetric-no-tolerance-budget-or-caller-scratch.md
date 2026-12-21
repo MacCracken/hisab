@@ -1,6 +1,8 @@
 # `eigen_symmetric` takes no tolerance or iteration budget and allocates per call; its values differ from 1.4.0's by up to 14 ulp — open
 
-**Status:** 🟡 **OPEN** (feature request) — checked against hisab 3.5.0 (cyrius 6.7.18), 2026-11-15.
+**Status:** 🟢 **REPAIRED in the 3.6.0 tree** (2026-12-21): `eigen_symmetric_tol(A, n, tol, max_sweeps, out_vals, out_vecs,
+scratch)`, all three asks met: a relative tolerance and a sweep budget with convergence reported, `n^2` words of caller
+scratch and no heap, and the order documented (descending modulus, positive first). Archived at the 3.6.0 close.
 **Filed:** 2026-11-15, from pramana's Rust → Cyrius port, probe P5 (`pramana/scripts/probes/p5_linalg.cyr` against its
 Rust twin on hisab 1.4.0; write-up `pramana/docs/development/port-parity.md` §6.1).
 **Reporter:** pramana 2.0.0 port (conversion ledger L6; `pramana/docs/development/pramana-port-plan.md` §10).

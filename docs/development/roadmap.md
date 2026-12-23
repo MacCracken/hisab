@@ -104,6 +104,129 @@ before believing a row in either direction, including a row that says something 
 
 ---
 
+## Fourier transforms — start here (unnumbered; the release is the maintainer's to set)
+
+Five repos call `num_fft`: attn11, naad, prakash, svara and vansh. The first item makes it more than twice as fast from
+256 to 4,096 points and changes no output bit. Do it first; the second waits for a consumer.
+
+The timings below were taken on 2026-12-22 on one Ryzen 7 5800H: *quiet* ones at a load of 1 to 2, *busy* ones at
+11 to 19. Trust the ratios more than the times. Run the suites as [`../guides/testing.md`](../guides/testing.md)
+describes; the whole benchmark harness needs about 13 GB of memory.
+
+### Exchange the two inner loops of `num_fft` and read the points through raw pointers *(no API; no bit moves)*
+
+**Today.** Each stage runs block by block, and every block works out the stage's twiddles again: the recurrence from
+w = 1, with a sine and cosine after every 64 steps (`_NUM_FFT_RESEED`). A stage of length `len` therefore forms the
+same twiddles n / len times.
+
+**Approach.** Two changes, and the gain needs both.
+1. Inside a stage, put `k` in the outer loop and the blocks in the inner one. Form each twiddle once, with exactly
+   today's recurrence and restarts, and use it for that `k` in every block. The butterflies of a stage touch separate
+   pairs, and each gets the same operands as before, so the output has the same bits.
+2. Write the inner loop as a private function that walks two raw pointers in steps of `len` points, with `load64` and
+   `store64` in place of `_num_cget_re`, `_num_cget_im` and `_num_cset`. Those are real calls, six for every butterfly.
+   With them left in, the exchange alone gains only about 10 %.
+
+It needs no table, no memory and no public function. `num_ifft` conjugates and calls `num_fft`, so it, the 2-D
+transforms and the DST / DCT paths that call `num_fft` gain without a change.
+
+| Points | 3.6.0 | exchange only | and raw pointers, inline | and raw pointers, own function |
+|---:|---:|---:|---:|---:|
+| 64 | 6.1 µs | 5.5 µs | 3.4 µs | 2.9 µs |
+| 256 | 27.3 µs | 24.5 µs | 13.0 µs | 10.7 µs |
+| 1,024 | 130 µs | 115 µs | 56 µs | 46 µs |
+| 4,096 | 636 µs | 552 µs | 260 µs | 213 µs |
+| 65,536 | 13.7 ms | 12.4 ms | 6.7 ms | 5.6 ms |
+| 2^20 | 277 ms | 271 ms | 177 ms | 162 ms |
+
+[measured: scratch programs over the 3.6.0 sources, quiet host, best of two runs, 2026-12-22; a busy host gave
+31.4 → 12.7 µs at 256 points]
+
+The bits: with both changes, 0 output words differed at every power of two from 2 to 2^16, forward and inverse, on
+random, impulse, all-zero and subnormal input, on x86_64 and on aarch64 under qemu. The suite can catch a slip: the
+group *3.4.2: num_dst_into / num_idst_into* in `tests/modules_c.tcyr` compares `num_dst`, which calls `num_fft`, with
+the recorded-twiddle transform `_numx_fft_tw`. It passed with both changes, and failed when `num_fft` restarted every
+32 steps.
+[measured: scratch programs and a scratch copy of the tree, 2026-12-22]
+
+**Why it matters.** attn11's `--hearing` run makes about 307,000 transforms of 256 points: about 9.6 s of its 59.0 s.
+This item should save about 5.7 s of that. The run is the shared before-and-after benchmark for this item, rosnet's
+strided convolution and tyche's logarithm.
+
+**First step.** The "Butterfly stages" loop of `num_fft` in `src/num.cyr`. CLAUDE.md asks for benchmark numbers before
+a helper with three or more parameters goes into a hot loop. The table above has them: this one is called once per
+`k`, not once per butterfly, and beats the inline form. In the same change, correct two comments. The one above
+`num_fft` gives the number of sine / cosine pairs as (log2 n − 8) · n / 128 + 1, and a stage will need far fewer. The
+one above `_numx_tw_fill` in `src/num_ext.cyr` says that `num_fft` restarts its twiddles at w = 1 for every block.
+
+**Done when.**
+- Every output word equals 3.6.0's for all powers of two from 2 to 2^16, forward and inverse, on random, impulse,
+  all-zero and subnormal input, on x86_64 and aarch64.
+- `num_fft_256` and `num_fft_4096` take at most half of their 3.6.0 time in the same session.
+- The naad, svara, prakash, attn11 and vansh suites pass unchanged. Compare against 3.6.0: naad and svara still pin
+  3.5.0 and prakash 3.4.1.
+- *The DCT / DST crossover* row below is measured afterwards, not before, because its FFT side gets cheaper.
+
+### A planned transform with accurate twiddles and a real-input form *(new API; moves nobody's bits)*
+
+**Waits for** the item above, and for one consumer (attn11, naad or svara) that needs the accuracy or the real-input
+form and says so.
+
+**Today.** The twiddle recurrence is nearly all of `num_fft`'s error (see *`num_fft`'s twiddles* below). Repairing it
+in place would move bits for five consumers. Audio input is real, so half of each complex transform is wasted.
+
+**Approach.** Follow `num_dst_plan` / `num_dst_into`: a size function, a fill function that takes each twiddle straight
+from sine and cosine, and a run function that works on the caller's memory. Add a form for n real inputs that runs one
+complex transform of n / 2 points. `num_fft` stays as it is.
+- Write a new fill function and leave `_numx_tw_fill` alone. It records the recurrence on purpose: `num_dst_into` and
+  `num_idst_into` are tested bit for bit against `num_dst` and `num_idst` (`tests/modules_c.tcyr`).
+- `_numx_sin_row` is the precedent for direct values: it took the DST's direct path from 7.6 units to 1.0.
+
+| Points | item above | table | real-input form | fill, once |
+|---:|---:|---:|---:|---:|
+| 256 | 12.7 µs | 9.9 µs | 6.0 µs | 2.6 µs |
+| 1,024 | 54.4 µs | 46.3 µs | 26.5 µs | |
+
+These are busy-host times. The first column has both changes of the item above.
+
+Error, in units of 2^-53, recurrence against direct twiddles: 1.88 and 0.77 at 64 points, 4.06 and 1.11 at 256, 0.62
+and 0.25 at 1,024. ⚠ **These are not in the norm of the row below** (7.6 at 256 points); both describe the same
+transform. Here the input is real, uniform in [0, 1), and the error is the rms over bins 0 to n / 2 (every 37th at
+1,024) divided by the rms of the exact bins, against a 160-bit reference. Compare numbers only within one norm.
+[measured: scratch fftx prototype, 2026-12-22]
+
+**First step.** After the item above, ask attn11, naad and svara how much of their time the transform still takes. vansh
+does not need the real-input form: it already packs two real windows into one complex transform.
+
+**Done when.** At 256 points the error is at most 1.2 units in the norm above. The real-input form agrees with the
+complex one within that error. The run call allocates nothing. One consumer has moved to it.
+
+**Sources.** [FFTW on accuracy](https://www.fftw.org/accuracy/comments.html): the quality of the twiddles decides the
+error, and a simple recurrence is a poor source.
+[TI's note](https://ti.com/document-viewer/lit/html/SPRACN4/computing-a-length-n-2-complex-fft-from-a-length-n-real-input-sequence-x1846)
+on n real inputs through n / 2 complex points.
+
+### Looked at and not worth it
+
+- **Repairing `num_fft`'s twiddles in place.** Moves bits for five consumers, and none has asked for the accuracy.
+- **Split radix or radix 4.** A new algorithm with new bits, for a further gain that nobody has asked for.
+
+*Public arbitrary-length FFT* stays where it is, under *3.x.x — demand-gated*: nobody calls for it.
+
+### Beside it: duals and optimisers for the ML repos — write no code
+
+No repo calls `dual_*`, `ad_*` or `optimize.cyr` (sources searched 2026-12-22). The question comes up because the ML
+repos work with derivatives.
+- **A forward derivative of a rosnet model does not need the duals.** For a linear operation the tangent goes through
+  the same operation; softmax, layer norm and the activation need a hand-written tangent each. That code belongs in
+  the ML repo that needs it. Each scalar `dual_*` operation allocates 16 bytes and never frees them, so a tensor of
+  duals is unusable. The duals can still check one scalar formula in a test.
+- **Packed kernels for the optimisers** have no caller, and they would break the match with the scalar path.
+
+The rows for both stay under *3.x.x — demand-gated*: `D080` and `D018`. A consumer that asks reopens them.
+
+---
+
 ## Pinned — 3.x minors (API and observable behaviour)
 
 ### **[unnumbered, after 3.6.0]** — SVD relative accuracy
@@ -115,10 +238,11 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
 - **Workarounds below the new floor** *(no API)*: `m3_mul_vec3`'s hoisted z tail (6.6.5), `_ivl_sin_trusted` (6.6.9),
   `_lext_mat_all_finite` (ganita 1.2.12), `autodiff.cyr`'s closure recipe notes (6.6.16) and the bare-fncall gate (6.6.5)
   guard pins that can no longer compile the bundle. CLAUDE.md's rule is to revert each, or state another reason to keep it.
-- **`num_fft`'s twiddles** *(no API; moves bits for attn11, naad, prakash and svara)*: the recurrence, reseeded every 32
-  steps, is nearly all of its error: 7.6 units of 2^-53 rms on 256 points and 8.7 on 1,024 (worst 53 and 69), unmoved by
-  correctly rounded sine and cosine. The direct DST's sine row took 7.6 to 1.0. A table, or a shorter reseed, is the repair to
-  measure, with its cost. [measured: scratch p3/acc2.cyr and judge.py, 2026-12-20]
+- **`num_fft`'s twiddles** *(no API; moves bits for attn11, naad, prakash, svara and vansh)*: the recurrence, reseeded
+  every 64 steps, is nearly all of its error: 7.6 units of 2^-53 rms on 256 points and 8.7 on 1,024 (worst 53 and 69),
+  unmoved by correctly rounded sine and cosine. The direct DST's sine row took 7.6 to 1.0. The repair goes behind the
+  planned transform in *Fourier transforms* above, where it moves nobody's bits; `num_fft` keeps its recurrence.
+  [measured: scratch p3/acc2.cyr and judge.py, 2026-12-20]
 - **The DCT / DST crossover** *(no API)*: `_numx_use_fft` prices a direct term at the old cost of a sine call; a term is now a
   table read, so the direct path should win for longer lengths than it is given.
 - **`vecval.cyr`'s cost** *(no API; no answer moves)*: f32 `dot` 18 ns against 2.9 for the f64 formula rounded once,
@@ -1049,8 +1173,9 @@ says otherwise. Each part was optional in its filing.
     consumer-sourced `n`**. No live consumer calls `optimize.cyr` or `linalg_ext.cyr`.
   - 2.3.1 measured 1.6–6.5× (median ~2.3×), and much of that came from removing accessor calls,
     which don't exist here.
-  - The buffers are exactly `alloc(n * 8)`, and `f64v_*` over-reads on odd `n`, so each kernel
-    needs a pair loop plus a scalar tail.
+  - The buffers are exactly `alloc(n * 8)`. Since cyrius 6.7.19 `f64v_*` handles exactly the count it is
+    given on every target, odd `n` included, so no pair loop or scalar tail is needed. What is missing is
+    the caller.
   - A SIMD sum reorders `_opt_norm_ss` and breaks bit-identity with the scalar path. `D018`
 
 **Numerics and algorithms.**
@@ -1082,8 +1207,9 @@ says otherwise. Each part was optional in its filing.
   and the tape is 1.43× ahead at n = 16. `D080`
 
 **Platform and infrastructure.**
-- **aarch64 bit-identity run.** Cross-build plus qemu works on 6.6.12. attn11 gates hisab to
-  x86_64 today. See *Decisions owed* #3. `D120`
+- **aarch64 bit-identity run.** Cross-build plus qemu works on 6.6.12. attn11 lifted its x86_64 gate
+  in 1.19.0 (2026-12-21) and tests its hearing lane, hisab included, under qemu. See *Decisions owed* #3.
+  `D120`
 - **Thread safety of the process-global tables**: Perlin, the einsum scratch, the CGA table, simplex
   gradients, Delaunay scratch and the EPA counter. **Driver**: a threaded consumer. raasta is one for the orientation
   predicate alone, whose scratch [3.6.0] row 4 takes out of the globals; the rest has no driver yet. `K005`
@@ -1147,6 +1273,9 @@ kana, prakash and pravash take it as `scope = "test"`:
 | **3.5.0** | **6.7.18** | dhvani, garjan, ghurni, goonj, naad, nidhi, prani, svara |
 | **3.5.0** | **6.7.24** | hoosh, kana (test) |
 | **3.4.1** | **6.7.18** | attn11, impetus (test), kimiya, prakash (test), pravash (test), ushma |
+
+Read again on 2026-12-22: attn11, hoosh and kana now declare 3.6.0, and vansh and brahmanda are new on 3.6.0, so
+eighteen repos declare hisab directly. The rest of this section is as read on 2026-12-20.
 
 kana is new since the 2026-11-14 reading. Fourteen of the sixteen pin 6.7.18, below 3.6.0's floor, so each moves its
 `cyrius` pin with its tag; hoosh and kana can take 3.6.0 as they stand. ⚠ **hoosh and kana run 3.5.0 on 6.7.24**, where a
@@ -1226,7 +1355,7 @@ prakash's num 2/7 → 2/9.
 | `hvec3_cross(a, b)` and the vec family | -- | vec3.cyr | goonj 17/502, prakash 7/11, naad 5/45, dhvani 1/2 |
 | `geo_ray_sphere(ray, sphere)`, BVH | -- | geo.cyr, geo_advanced.cyr | goonj 4/5 (`geo_aabb_new`, `geo_ray_new`, `bvh_build`, `bvh_query_ray`) |
 | `calc_integral_simpson(&f, a, b, n, out)` -> `Result` | -- | calc.cyr, calc_ext.cyr | svara 2/11, naad 2/2, prani 1/2 (splines, `ease_in_out_smooth`) |
-| `num_newton(&f, &df, x0, tol, max, out)` -> `Result`, `num_fft` | -- | num.cyr, num_ext.cyr | naad 4/8, prakash 2/9, svara 2/2, attn11 1/1 (`num_fft` in all four) |
+| `num_newton(&f, &df, x0, tol, max, out)` -> `Result`, `num_fft` | -- | num.cyr, num_ext.cyr | naad 4/8, prakash 2/9, svara 2/2, attn11 1/1, vansh 1/1, added 2026-12-22 (`num_fft` in all five) |
 | `dual_*` forward duals, `ad_*` reverse tape | -- | autodiff.cyr (15 dual + 23 tape fn) | none |
 | `geo_jet_{sphere,plane,triangle,aabb,obb,capsule}` + partial readers | -- | geo_diff.cyr (29 fn) | none |
 | `cga_*` conformal GA (null basis since 2.21.0) | -- | geo_advanced.cyr (27 of its 43 fn) | none |

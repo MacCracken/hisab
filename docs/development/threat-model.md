@@ -417,6 +417,14 @@ rejected `_` digit separators, so it skipped 35 of 145 declarations while printi
     non-public probes refused. 6.6.2 still refuses the bundle; 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12,
     6.6.13, 6.6.14, 6.6.20 and 6.7.9 run a cross-module consumer program, bit-identical except
     `cx_powf(·, ±Inf)` on 6.6.3 / 6.6.6.
+- **2026-12-30**: v3.6.2, no toolchain move. `vecval.cyr`'s f64 sums that cancel or tie are exact sums of doubles.
+  - **The buffers are bounded by the callers' constants.** `_vd_xsum` works in place on 6 words (3 products), 18 (three
+    squares of a difference held in two doubles) or 22 (the same and a midpoint's square), all on the call's stack, and its
+    expansion never holds more words than terms it has read. Component counts are 2 or 3 and are not the caller's.
+  - A cross product the integers took 25 µs over takes 0.3 µs, so with components in [2⁻⁴⁰⁰, 2⁴⁰⁰) no choice of input makes a
+    dot, cross product, length or distance slow. Outside it the integer tier stands (61 µs for (3, 4, 0)·2¹⁰⁰⁰).
+  - Suites **16841**, constants 614/614, public surface 944 declarations / 1170 probes, 1822 of 1822 non-public probes
+    refused.
 - **2026-12-30**: v3.6.1, no toolchain move. `num_fft`'s loops exchanged and its points read through raw pointers.
   - **The accesses are the same words.** A stage touches each of the n points once, as before, and n is checked before the
     first one; `data` must hold 16 n bytes, as the comment says. Nothing is allocated and no state is kept.

@@ -28,19 +28,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - **Physics simulation** -- impetus
 - **Game engine** -- kiran
 
-## Current — v3.6.1
+## Current — v3.6.2
 
 **Status**:
-- Suite **16814** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2215, modules_d 2517, edge_cases 2040, abuse 2759.
+- Suite **16841** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2215, modules_d 2544, edge_cases 2040, abuse 2759.
 - Constant gate **614/614** (55 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **944** declarations (1170 gate probes; all 1819 non-public probes refused),
+- Public surface **944** declarations (1170 gate probes; all 1822 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **556** benchmarks.
+- **562** benchmarks.
 - **38** modules in `[lib]` (37 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,686 lines, 4,435,347 B; its sidecar names 9
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,799 lines, 4,440,312 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
 - Every public function has a comment block (895 of 895); `check-doc-blocks.sh --ratchet` fails on one without.
@@ -218,12 +218,14 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
   planned transform in *Fourier transforms* above, where it moves nobody's bits; `num_fft` keeps its recurrence.
   [measured: scratch p3/acc2.cyr and judge.py, 2026-12-20]
 - **`vecval.cyr`'s cost** *(no API; no answer moves)*: f32 `dot` 18 ns against 2.9 for the f64 formula rounded once,
-  `distance` 44 against 5; f64 `dot` 79 against 2.6, `length` 111 against 3.1; the integer tier 16.3 µs for a cancelling
-  3-D dot inside the window and 61 µs for (3, 4, 0)·2¹⁰⁰⁰. To measure, each against these rows: a per-call scale for the
-  integers (collision_mesh's lowest-bit e0) instead of the fixed 2⁻¹⁰⁷⁶, which holds a value near 1 in about 70 limbs;
-  exact expansions of doubles inside the window instead of integers (the f32 tier's `_vv_grow` and midpoint test, with a
-  midpoint as two doubles); fewer calls, arrays and stores on the certified paths (the f32 3-D dot did not move with the
-  low-bits test). [measured: scratch ab runs of tests/hisab.bcyr, 6a-1 and 6a-2, idle, 2026-12-20]
+  `distance` 44 against 5; f64 `dot` 79 against 2.6, `length` 111 against 3.1; outside the window the integers take 61 µs
+  for (3, 4, 0)·2¹⁰⁰⁰. Inside it they are gone from every dot, cross product, length and distance since 3.6.2: what cancels
+  or ties is an exact sum of doubles, at about the ordinary cost. Only a normalized component near a midpoint still asks them
+  there: 119 of 1.65 million normalizations of eleven families, all 119 in one built to sit beside a midpoint [measured:
+  scratch nz.cyr, 2026-12-30]. Left to measure, each against these rows: a per-call scale for the integers (collision_mesh's
+  lowest-bit e0) instead of the fixed 2⁻¹⁰⁷⁶, or a power of two that brings both vectors into the window first, where one
+  exists; fewer calls, arrays and stores on the certified paths (the f32 3-D dot did not move with the low-bits test).
+  [measured: scratch ab runs of tests/hisab.bcyr, 6a-1 and 6a-2, idle, 2026-12-20]
 - **`vecglam.cyr`'s cost** *(no API; no answer moves)*: `glam_mat4f_from_rotation_translation` 54 ns, `slerp` 409, the
   Euler conversions 289 and 296 at f32. sharira's filing quotes 25 ns for its own `from_rotation_translation`, on another
   run and cyrius 6.7.18, so measure both side by side before sharira converts. Candidates: straight-line code for the
@@ -1237,8 +1239,8 @@ because once the reason is gone, "deferred with a reason" and "forgotten" look t
 
 ## Consumers
 
-**26 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2026-12-30. All declare
-**3.6.0** and pin cyrius **6.7.24**, so each can take 3.6.1 with its tag alone:
+**26 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2026-12-30. attn11 declares
+**3.6.1**, the others **3.6.0**, and all pin cyrius **6.7.24**, so each can take 3.6.2 with its tag alone:
 - attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, katachi, khanij, kimiya, kiran, naad,
   nidhi, prani, raasta, svara, ushma, vanaspati, vansh;
 - as `scope = "test"`: impetus, kana, prakash, pravash, ranga.

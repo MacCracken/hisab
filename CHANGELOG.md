@@ -1,5 +1,56 @@
 # Changelog
 
+## [3.6.2] - 2026-12-30 — vectors square or parallel to each other cost about what any others do
+
+No API change, and no output bit moves.
+
+### Performance
+- **`hvec2d_dot`, `hvec3d_dot`, `hvec2d_perp_dot` and `hvec3d_cross` no longer turn to integers where their terms cancel.** The
+  double-double result can't be certified then, and that is the ordinary case for made things: directions square to each
+  other (a dot near 0) or parallel (a cross product near 0). It is also met without any cancelling: a sum of short
+  significands often lies exactly halfway between two doubles, in 2 % of 3-D dots and 10 % of squared distances of f32
+  coordinates. Every component being 0 or within [2⁻⁴⁰⁰, 2⁴⁰⁰), such a sum is exactly two doubles for each product, which
+  the double-double pass has formed already. They are now added into one exact expansion (Shewchuk's) and rounded once.
+- **`hvec2d_` / `hvec3d_length_squared`, `distance_squared`, `length` and `distance`** take the same sum: the squares rounded from
+  it, a root beside a midpoint m by the sign of X − m². 22 % of distances along one axis, in thousandths, were such ties.
+  [measured: scratch f.cyr, 100,000 rows of five kinds of coordinates on 3.6.1, calls that reach the integers, 2026-12-30]
+
+  | | 3.6.1 | now | |
+  |---|---:|---:|---:|
+  | 3-D dot, square to each other, exactly 0 | 9.00 µs | 0.125 µs | 72× |
+  | 3-D dot, square but for rounding | 13.7 µs | 0.176 µs | 78× |
+  | 3-D dot, 2⁴⁰⁰ − 2⁴⁰⁰ + (1 + 2⁻⁵²) | 17.1 µs | 0.130 µs | 132× |
+  | cross product, parallel | 26.8 µs | 0.293 µs | 91× |
+  | cross product, one component cancels | 9.34 µs | 0.252 µs | 37× |
+  | 3-D squared length, a tie | 13.3 µs | 0.167 µs | 80× |
+  | 3-D distance along an axis, a tie | 13.9 µs | 0.350 µs | 40× |
+  | 3-D dot, cross, distance in 2-D: ordinary | 109, 254, 141 ns | 109, 255, 140 ns | |
+
+  The other 30 rows of the value types, the f32 ones and glam's order included, read 0.978 to 1.015 of 3.6.1's. Both ends
+  are glam's `slerp` (f32 and f64), whose code is unchanged.
+  [measured: the vecval and vecglam rows of tests/hisab.bcyr, 3.6.1 built from its tag, five alternating rounds pinned to
+  one core, medians, load 2.4 to 3.3, 2026-12-30]
+
+### Added
+- `tests/modules_d.tcyr`: 27 assertions for these paths. One is a hash over 6,000 rows, 66,000 results, among them 3,932 exact
+  zeros and 2,620 ties; the hash and every other expected value come from a Python program that computes with exact integers.
+  3.6.1 passes them too. 18 planted faults are each caught, among them a dropped tie-break, a tie-break the wrong way, a lost
+  dl², and the wrong half spacing below a power of two.
+- `tests/hisab.bcyr`: six rows, registered last (`b362_*`), for a square and a nearly square dot, a parallel cross product and
+  one with a component that cancels, a squared length that ties and a distance along one axis.
+
+### Verified
+- **The bits:** 0 of 90 million comparisons differ from 3.6.1's, over 15 million rows of twenty families: exact zeros and
+  their sign, midpoints and values beside them by as little as 2⁻⁴²⁸ of themselves, results far below their terms, the
+  window's edges, two and three terms, squares within 6 of a midpoint's. 3.6.1 took 14.4 million of those results from its
+  integers. On aarch64 under qemu 0 of 6 million differ, with x86_64's hashes. Python's exact integers agree on 900,000
+  results of the same generator, and the 18 faults show here too.
+  [measured: scratch c.cyr, both modules in one binary, judge.py and plant.py, 2026-12-30]
+- **The callers:** katachi's 26 golden checksums (21 models, 5 lists of steps) are unchanged on x86_64 and aarch64, and its
+  35 suites pass on both. badal's 19 suites and ayatsuri's 27 print what they print with 3.6.0. No other repository calls these functions in code of its own.
+  Rebuilding katachi's mug after a slider moves takes 8.1 ms where it took 12.0.
+  [measured: scratch copies of each with this bundle; katachi's tests/steps.bcyr, slider_mug_width, 2026-12-30]
+
 ## [3.6.1] - 2026-12-30 — the FFT takes under half its time, same bits
 
 No API change, and no output bit moves.

@@ -786,13 +786,17 @@ public fn hvec3f_truncate(out, a) {
 #   - every component 0 or of magnitude in [2^-400, 2^400) (the window): the formula in double-double, Dekker's
 #     products and Knuth's sums exact there, with an error bound of 2^-93 to 2^-95 of its terms' magnitudes,
 #     several orders past the analysis (about 9 2^-106 for a three-term dot); the double nearest that value is
-#     the answer where no midpoint lies within the bound;
-#   - otherwise, and near a midpoint: integers. Every finite double is an integer times 2^-1076, so a dot, a
-#     square sum, a midpoint's square and a^2 - m^2 X are integers at a known scale, computed exactly in 30-bit
-#     limbs (collision_mesh.cyr's representation; that one is private to its file). A polynomial result is
-#     rounded straight from its integer; a root or a quotient starts from a candidate and moves one double at a
-#     time while an exact comparison with the midpoint beside it says it is not the nearest. The limbs live in
-#     the exact path's own stack frame, so the module keeps no state and is safe on several threads at once.
+#     the answer where no midpoint lies within the bound. Where one does (terms that cancel, as for square or
+#     parallel vectors, and ties, which short significands meet often), the formula is exactly a sum of a few
+#     doubles, two for each product, and _vd_xsum rounds that sum once. A length or distance takes the sign of
+#     X - m^2, m the midpoint, from the same sum. (3.6.2; the integers did this until then, with the same bits.)
+#   - otherwise, and for a normalized component near a midpoint: integers. Every finite double is an integer
+#     times 2^-1076, so a dot, a square sum, a midpoint's square and a^2 - m^2 X are integers at a known scale,
+#     computed exactly in 30-bit limbs (collision_mesh.cyr's representation; that one is private to its file). A
+#     polynomial result is rounded straight from its integer; a root or a quotient starts from a candidate and
+#     moves one double at a time while an exact comparison with the midpoint beside it says it is not the
+#     nearest. The limbs live in the exact path's own stack frame, so the module keeps no state and is safe on
+#     several threads at once.
 
 public struct HVec2d { x: f64; y: f64; }
 public struct HVec3d { x: f64; y: f64; z: f64; }
@@ -1320,21 +1324,22 @@ fn _vd_cert(s, c, bound, info) {
     return 0 - 1;
 }
 
-# Internal: sum_j sg_j xs_j ys_j in double-double (Ogita, Rump and Oishi's Dot2) into o = (s, c, bound).
+# Internal: sum_j sg_j xs_j ys_j in double-double (Ogita, Rump and Oishi's Dot2) into o = (s, c, bound), and behind
+# them the k products, two doubles each: their sum is the formula exactly (3 + 2 k words at o).
 fn _vd_dd_dot(xs, ys, sg, k, o) {
     var t: i64[2];
     var y0 = load64(ys);
     if (load64(sg) < 0) { y0 = y0 ^ _VV_SIGN64; }
-    var s = _vv_2prod(load64(xs), y0, &t);
-    var c = load64(&t + 8);
+    var s = _vv_2prod(load64(xs), y0, o + 24);
+    var c = load64(o + 32);
     var mag = f64_abs(s);
     for (var j = 1; j < k; j = j + 1) {
         var yj = load64(ys + j * 8);
         if (load64(sg + j * 8) < 0) { yj = yj ^ _VV_SIGN64; }
-        var h = _vv_2prod(load64(xs + j * 8), yj, &t);
-        var r = load64(&t + 8);
+        var p = o + 24 + j * 16;
+        var h = _vv_2prod(load64(xs + j * 8), yj, p);
         s = _vv_2sum(s, h, &t);
-        c = f64_add(c, f64_add(load64(&t + 8), r));
+        c = f64_add(c, f64_add(load64(&t + 8), load64(p + 8)));
         mag = f64_add(mag, f64_abs(h));
     }
     store64(o, s);
@@ -1379,6 +1384,113 @@ fn _vd_dd_sqrt(s, c, o) {
 }
 
 # ---------------------------------------------------------------
+# Exact sums of doubles, inside the window
+# ---------------------------------------------------------------
+
+# Internal: the double nearest the exact sum of the n doubles at v, ties to even, +0 for a sum of 0; v is
+# overwritten. Exact while every sum stays in the normal range: the callers' terms are below 2^804 and multiples
+# of 2^-904 (a product of two components or differences), or of 2^-1012 (m^2 in _vd_root_near, m down to 2^-452).
+# The terms go one by one into an expansion (Shewchuk's grow_expansion_zeroelim: nonoverlapping components,
+# increasing in magnitude, their sum exact). It never holds more components than terms already read, so it grows
+# in their place. The loop is written out, because through _vv_grow, with a call for each addition, a cancelling
+# 3-D dot took 202 ns against 143 [measured: scratch t3.cyr, one binary, best of 15, 2026-12-30].
+# Then the components are added from the largest down until an addition is inexact. hi + lo is that addition
+# exactly, and what is left is smaller than lo's last bit, so hi is the answer unless lo is exactly half the
+# spacing beside hi; then what is left breaks the tie, away from hi where it has lo's sign (CPython's math.fsum).
+fn _vd_xsum(v, n) {
+    var m = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var q = load64(v + i * 8);
+        if ((q << 1) == 0) { continue; }
+        var k = 0;
+        for (var j = 0; j < m; j = j + 1) {
+            var a = load64(v + j * 8);
+            var s = f64_add(q, a);
+            var b = f64_sub(s, q);
+            var h = f64_add(f64_sub(q, f64_sub(s, b)), f64_sub(a, b));
+            q = s;
+            if ((h << 1) != 0) {
+                store64(v + k * 8, h);
+                k = k + 1;
+            }
+        }
+        if ((q << 1) != 0) {
+            store64(v + k * 8, q);
+            k = k + 1;
+        }
+        m = k;
+    }
+    if (m == 0) { return 0; }
+    var r = m - 1;
+    var hi = load64(v + r * 8);
+    var lo = 0;
+    while (r > 0 && (lo << 1) == 0) {
+        r = r - 1;
+        var y = load64(v + r * 8);
+        var x = hi;
+        hi = f64_add(x, y);
+        lo = f64_sub(y, f64_sub(hi, x));
+    }
+    if (r > 0 && ((lo ^ load64(v + (r - 1) * 8)) >> 63) == 0) {
+        var gap = f64_add(lo, lo);
+        var far = f64_add(hi, gap);
+        if (f64_eq(f64_sub(far, hi), gap) == 1) { return far; }
+    }
+    return hi;
+}
+
+# Internal: sum_i (a_i - b_i)^2 (b = 0: sum a_i^2) exactly, as doubles at v: at most six a component (its
+# difference dh + dl, then dh^2, 2 dh dl and dl^2 as products of two doubles); returns their count.
+fn _vd_sumsq_terms(v, a, b, n) {
+    var t: i64[2];
+    var m = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var dh = load64(a + i * 8);
+        var dl = 0;
+        if (b != 0) {
+            dh = _vv_2sum(dh, load64(b + i * 8) ^ _VV_SIGN64, &t);
+            dl = load64(&t + 8);
+        }
+        _vv_2prod(dh, dh, v + m * 8);
+        m = m + 2;
+        if ((dl << 1) != 0) {
+            _vv_2prod(f64_add(dh, dh), dl, v + m * 8);
+            _vv_2prod(dl, dl, v + m * 8 + 16);
+            m = m + 4;
+        }
+    }
+    return m;
+}
+
+# Internal: the double nearest sqrt(X), X = sum_i (a_i - b_i)^2 > 0 (b = 0: sum a_i^2), from r0 + corr, its value to
+# well under half a spacing: r = fl(r0 + corr), or the double past the midpoint m on the side r0 + corr lies, by the
+# sign of X - m^2, a tie going to the even one. m = r + h, h half the spacing on that side, a power of two, so that
+# m^2 = r^2 + 2 r h + h^2 has two terms that are doubles.
+fn _vd_root_near(a, b, n, r0, corr) {
+    var v: i64[22];
+    var t: i64[2];
+    var r = _vv_2sum(r0, corr, &t);
+    var e = (r >> 52) & 0x7FF;
+    var h = (e - 53) << 52;
+    var step = 1;
+    if ((load64(&t + 8) >> 63) != 0) {
+        step = 0 - 1;
+        if ((r & _VD_FRAC) == 0) { h = (e - 54) << 52; }
+        h = h ^ _VV_SIGN64;
+    }
+    var m = _vd_sumsq_terms(&v, a, b, n);
+    var p = &v + m * 8;
+    var nr = r ^ _VV_SIGN64;
+    _vv_2prod(nr, r, p);
+    store64(p + 16, f64_mul(f64_add(nr, nr), h));
+    store64(p + 24, f64_mul(h, h) ^ _VV_SIGN64);
+    var d = _vd_xsum(&v, m + 4);
+    if ((d << 1) == 0) { return r + step * (r & 1); }
+    if (((d >> 63) != 0) == (step < 0)) { return r + step; }
+    return r;
+}
+
+# ---------------------------------------------------------------
 # The f64 kernels
 # ---------------------------------------------------------------
 
@@ -1404,11 +1516,12 @@ fn _vd_poly(xs, ys, sg, k) {
         return v;
     }
     if (win == 1) {
-        var dd: i64[3];
+        var dd: i64[9];
         var info: i64[1];
         _vd_dd_dot(xs, ys, sg, k, &dd);
         var r = _vd_cert(load64(&dd), load64(&dd + 8), load64(&dd + 16), &info);
         if (r != 0 - 1) { return r; }      # f64 bits with the sign set are negative as i64
+        return _vd_xsum(&dd + 24, 2 * k);
     }
     return _vd_poly_exact(xs, ys, sg, k);
 }
@@ -1471,10 +1584,9 @@ fn _vd_norm(a, b, n, sq) {
         if (_vd_isnan(v) == 1) { return _vd_nan(a, n, b, mb); }
         return v;
     }
-    var dd: i64[3];
-    var info: i64[1];
-    var cand = 0 - 1;
     if (_vd_ok(a, n, 1) == 1 && (b == 0 || _vd_ok(b, n, 1) == 1)) {
+        var dd: i64[3];
+        var info: i64[1];
         _vd_dd_sumsq(a, b, n, &dd);
         var s = load64(&dd);
         var c = load64(&dd + 8);
@@ -1482,17 +1594,18 @@ fn _vd_norm(a, b, n, sq) {
         if (sq == 1) {
             var r1 = _vd_cert(s, c, load64(&dd + 16), &info);
             if (r1 >= 0) { return r1; }
-        } else {
-            var rt: i64[2];
-            _vd_dd_sqrt(s, c, &rt);
-            var r0 = load64(&rt);
-            var r2 = _vd_cert(r0, load64(&rt + 8), f64_mul(r0, _VD_B94), &info);
-            if (r2 >= 0) { return r2; }
-            cand = load64(&info);
+            var v: i64[18];
+            return _vd_xsum(&v, _vd_sumsq_terms(&v, a, b, n));
         }
+        var rt: i64[2];
+        _vd_dd_sqrt(s, c, &rt);
+        var r0 = load64(&rt);
+        var r2 = _vd_cert(r0, load64(&rt + 8), f64_mul(r0, _VD_B94), &info);
+        if (r2 >= 0) { return r2; }
+        return _vd_root_near(a, b, n, r0, load64(&rt + 8));
     }
     if (sq == 1) { return _vd_sumsq_exact(a, b, n); }
-    return _vd_root_exact(a, b, n, 0, cand);
+    return _vd_root_exact(a, b, n, 0, 0 - 1);
 }
 
 # Internal: a normalized into out (n components), each the double nearest a_i / |a|; 0 with out untouched where a

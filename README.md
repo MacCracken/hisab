@@ -4,7 +4,7 @@
 
 Higher math for the AGNOS ecosystem — linear algebra, geometry, calculus, numerical methods, automatic differentiation, symbolic algebra, and more. Written in [Cyrius](https://github.com/MacCracken/cyrius), ported from Rust.
 
-Used by 26 repos that pull `dist/hisab.cyr` SHA-locked, all on 3.6.0 (manifests read 2026-12-30): attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, katachi, khanij, kimiya, kiran, naad, nidhi, prani, raasta, svara, ushma, vanaspati and vansh, and impetus, kana, prakash, pravash and ranga as a test dependency. ayatsuri, dravya, jalwa, jivanu, shabda, shabdakosh, soorat, tara and tawami carry a copy through one of them.
+Used by 26 repos that pull `dist/hisab.cyr` SHA-locked, attn11 on 3.6.1 and the others on 3.6.0 (manifests read 2026-12-30): attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, katachi, khanij, kimiya, kiran, naad, nidhi, prani, raasta, svara, ushma, vanaspati and vansh, and impetus, kana, prakash, pravash and ranga as a test dependency. ayatsuri, dravya, jalwa, jivanu, shabda, shabdakosh, soorat, tara and tawami carry a copy through one of them.
 
 ⚠ [joshua](https://github.com/MacCracken/joshua) (simulation) is **planned**: a Rust repo that waits for its Cyrius port. [aethersafha](https://github.com/MacCracken/aethersafha) (compositor) is ported and declares no hisab dependency.
 
@@ -124,7 +124,7 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "math", "ganita", "tagged", "r
 
 [deps.hisab]
 git     = "https://github.com/MacCracken/hisab.git"
-tag     = "3.6.1"
+tag     = "3.6.2"
 modules = ["dist/hisab.cyr"]   # ~4.4 MB self-contained bundle (all 38 modules)
 # `dist/hisab.deps` is tracked as of 2.9.2 -- `cyrius deps` reads that sidecar and
 # pulls in the 9 stdlib leaves the bundle needs, so the `stdlib` list above only has
@@ -195,11 +195,11 @@ cyrius test tests/foundation.tcyr   # 1095 vec/quat/mat foundation assertions
 cyrius test tests/modules.tcyr      # 2996 per-module assertions (first part)
 cyrius test tests/modules_b.tcyr    # 1842 per-module assertions (second part)
 cyrius test tests/modules_c.tcyr    # 2215 per-module assertions (third part)
-cyrius test tests/modules_d.tcyr    # 2517 per-module assertions (the 3.5.0 repairs, 3.6.0)
+cyrius test tests/modules_d.tcyr    # 2544 per-module assertions (the 3.5.0 repairs, 3.6.0)
 cyrius test tests/edge_cases.tcyr   # 2040 degenerate-input assertions
 cyrius test tests/abuse.tcyr        # 2759 hostile-input assertions (negative indices,
                                     #   zero/huge dimensions, non-conformable operands, canaries)
-cyrius bench tests/hisab.bcyr       # 556 benchmarks
+cyrius bench tests/hisab.bcyr       # 562 benchmarks
 cyrius fuzz                         # 5 fuzz targets with invariant checks
 ```
 
@@ -211,10 +211,10 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 
 | Metric | Value |
 |--------|-------|
-| Version | 3.6.1 |
+| Version | 3.6.2 |
 | Library | 38 modules (37 math, plus the allocation scope), ~85,500 lines of Cyrius |
-| Tests | 16814 assertions across 8 suites |
-| Benchmarks | 556 operations |
+| Tests | 16841 assertions across 8 suites |
+| Benchmarks | 562 operations |
 | Fuzz targets | 6 seeded generators with invariant checks (vec3, quat, ray, gcd, m4_inverse, einsum notation), plus the fixed self-test buffers |
 | CLI binary | ~307 KB static ELF (`build/hisab` — version smoke test only) |
 | Toolchain | Cyrius 6.7.24 |

@@ -417,6 +417,11 @@ rejected `_` digit separators, so it skipped 35 of 145 declarations while printi
     non-public probes refused. 6.6.2 still refuses the bundle; 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12,
     6.6.13, 6.6.14, 6.6.20 and 6.7.9 run a cross-module consumer program, bit-identical except
     `cx_powf(·, ±Inf)` on 6.6.3 / 6.6.6.
+- **2026-12-30**: v3.6.1, no toolchain move. `num_fft`'s loops exchanged and its points read through raw pointers.
+  - **The accesses are the same words.** A stage touches each of the n points once, as before, and n is checked before the
+    first one; `data` must hold 16 n bytes, as the comment says. Nothing is allocated and no state is kept.
+  - Suites **16814**, constants 614/614, public surface 944 declarations / 1170 probes, 1819 of 1819 non-public probes
+    refused.
 - **2026-12-20**: v3.6.0, toolchain 6.7.24 (ganita 1.5.1, sakshi 2.7.1), floor 6.7.23. The port gates and every open filing.
   - **More storage is the caller's, and hisab cannot check its length**: the packed records (`HVec2f` to `HMat4d`), the
     complex `_into` forms, `eigen_symmetric_tol` (`n^2` words of scratch) and `least_squares_poly` (8 n + 12 (degree + 1)).

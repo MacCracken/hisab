@@ -28,19 +28,19 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - **Physics simulation** -- impetus
 - **Game engine** -- kiran
 
-## Current — v3.6.0
+## Current — v3.6.1
 
 **Status**:
-- Suite **16808** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2209, modules_d 2517, edge_cases 2040, abuse 2759.
+- Suite **16814** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2215, modules_d 2517, edge_cases 2040, abuse 2759.
 - Constant gate **614/614** (55 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **944** declarations (1170 gate probes; all 1818 non-public probes refused),
+- Public surface **944** declarations (1170 gate probes; all 1819 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
 - **556** benchmarks.
 - **38** modules in `[lib]` (37 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,679 lines, 4,434,496 B; its sidecar names 9
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,686 lines, 4,435,347 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
 - Every public function has a comment block (895 of 895); `check-doc-blocks.sh --ratchet` fails on one without.
@@ -106,71 +106,45 @@ before believing a row in either direction, including a row that says something 
 
 ## Fourier transforms — start here (unnumbered; the release is the maintainer's to set)
 
-Five repos call `num_fft`: attn11, naad, prakash, svara and vansh. The first item makes it more than twice as fast from
-256 to 4,096 points and changes no output bit. Do it first; the second waits for a consumer.
+Five repos call `num_fft`: attn11, naad, prakash, svara and vansh. It forms each twiddle once a stage since 3.6.1.
+Two things are left: the DCT / DST crossover, which needs a decision because it moves bits,
+and a planned transform, which waits for a consumer.
 
 The timings below were taken on 2026-12-22 on one Ryzen 7 5800H: *quiet* ones at a load of 1 to 2, *busy* ones at
 11 to 19. Trust the ratios more than the times. Run the suites as [`../guides/testing.md`](../guides/testing.md)
 describes; the whole benchmark harness needs about 13 GB of memory.
 
-### Exchange the two inner loops of `num_fft` and read the points through raw pointers *(no API; no bit moves)*
+### Move the DCT / DST crossover *(no API; moves bits of `num_dst`, `num_idst`, `num_dct`, `num_idct`)*
 
-**Today.** Each stage runs block by block, and every block works out the stage's twiddles again: the recurrence from
-w = 1, with a sine and cosine after every 64 steps (`_NUM_FFT_RESEED`). A stage of length `len` therefore forms the
-same twiddles n / len times.
+**Today.** `_numx_use_fft` chooses between the direct sum and the FFT form. It prices a direct term at the old cost of a sine
+call, and a term is a table read now. So it goes to Bluestein, three FFTs of a longer length, too early.
 
-**Approach.** Two changes, and the gain needs both.
-1. Inside a stage, put `k` in the outer loop and the blocks in the inner one. Form each twiddle once, with exactly
-   today's recurrence and restarts, and use it for that `k` in every block. The butterflies of a stage touch separate
-   pairs, and each gets the same operands as before, so the output has the same bits.
-2. Write the inner loop as a private function that walks two raw pointers in steps of `len` points, with `load64` and
-   `store64` in place of `_num_cget_re`, `_num_cget_im` and `_num_cset`. Those are real calls, six for every butterfly.
-   With them left in, the exchange alone gains only about 10 %.
+**Measured,** both paths forced at every length from 2 to 200, with the faster `num_fft`:
 
-It needs no table, no memory and no public function. `num_ifft` conjugates and calls `num_fft`, so it, the 2-D
-transforms and the DST / DCT paths that call `num_fft` gain without a change.
+| | direct is faster up to | lengths where the slower path is picked | the worst |
+|---|---:|---:|---:|
+| `num_dst` (n + 1 not a power of two) | about 195 | 114 | n = 60: 2.8 times slower |
+| `num_dct` (n not a power of two) | about 91 | 56 | n = 27: 2.8 times slower |
+| `num_idct` (n not a power of two) | about 87 | 51 | n = 27: 2.3 times slower |
 
-| Points | 3.6.0 | exchange only | and raw pointers, inline | and raw pointers, own function |
-|---:|---:|---:|---:|---:|
-| 64 | 6.1 µs | 5.5 µs | 3.4 µs | 2.9 µs |
-| 256 | 27.3 µs | 24.5 µs | 13.0 µs | 10.7 µs |
-| 1,024 | 130 µs | 115 µs | 56 µs | 46 µs |
-| 4,096 | 636 µs | 552 µs | 260 µs | 213 µs |
-| 65,536 | 13.7 ms | 12.4 ms | 6.7 ms | 5.6 ms |
-| 2^20 | 277 ms | 271 ms | 177 ms | 162 ms |
+Where the length is a power of two the FFT wins from 16 points (DST: from n = 15), and the pick is right but for n = 7
+(DST) and n = 8 (DCT). At no length was the direct path picked and slower.
+[measured: scratch cross.cyr, best of 120 batches of 8 a path and length, busy host, 2026-12-30]
 
-[measured: scratch programs over the 3.6.0 sources, quiet host, best of two runs, 2026-12-22; a busy host gave
-31.4 → 12.7 µs at 256 points]
+**Approach.** Fit the cost units again: `_numx_use_fft` has one place for them, and `_numx_dst_path` follows it. The two
+paths differ in their last bits, so every length that changes path moves its output. A plan for the direct DST holds
+n² sines: at n = 62 `num_dst_plan_words` goes from 1,282 words to 3,852. The one caller outside hisab is naad's
+`src/additive.cyr` (`num_dct`, `num_idct`), so ask there before moving them. pravash has a DST of its own and waits to
+take `num_dst_into`.
+[measured: src/ of every sibling repo searched for the four names, 2026-12-30]
 
-The bits: with both changes, 0 output words differed at every power of two from 2 to 2^16, forward and inverse, on
-random, impulse, all-zero and subnormal input, on x86_64 and on aarch64 under qemu. The suite can catch a slip: the
-group *3.4.2: num_dst_into / num_idst_into* in `tests/modules_c.tcyr` compares `num_dst`, which calls `num_fft`, with
-the recorded-twiddle transform `_numx_fft_tw`. It passed with both changes, and failed when `num_fft` restarted every
-32 steps.
-[measured: scratch programs and a scratch copy of the tree, 2026-12-22]
-
-**Why it matters.** attn11's `--hearing` run makes about 307,000 transforms of 256 points: about 9.6 s of its 59.0 s.
-This item should save about 5.7 s of that. The run is the shared before-and-after benchmark for this item, rosnet's
-strided convolution and tyche's logarithm.
-
-**First step.** The "Butterfly stages" loop of `num_fft` in `src/num.cyr`. CLAUDE.md asks for benchmark numbers before
-a helper with three or more parameters goes into a hot loop. The table above has them: this one is called once per
-`k`, not once per butterfly, and beats the inline form. In the same change, correct two comments. The one above
-`num_fft` gives the number of sine / cosine pairs as (log2 n − 8) · n / 128 + 1, and a stage will need far fewer. The
-one above `_numx_tw_fill` in `src/num_ext.cyr` says that `num_fft` restarts its twiddles at w = 1 for every block.
-
-**Done when.**
-- Every output word equals 3.6.0's for all powers of two from 2 to 2^16, forward and inverse, on random, impulse,
-  all-zero and subnormal input, on x86_64 and aarch64.
-- `num_fft_256` and `num_fft_4096` take at most half of their 3.6.0 time in the same session.
-- The naad, svara, prakash, attn11 and vansh suites pass unchanged. Compare against 3.6.0: naad and svara still pin
-  3.5.0 and prakash 3.4.1.
-- *The DCT / DST crossover* row below is measured afterwards, not before, because its FFT side gets cheaper.
+**Done when** no length from 2 to 512 picks a path that is more than 5 % slower than the other, measured on a quiet
+host, and the plan and scratch sizes, the tests that name a path by its length, and the comment above
+`_numx_use_fft` say the new thing.
 
 ### A planned transform with accurate twiddles and a real-input form *(new API; moves nobody's bits)*
 
-**Waits for** the item above, and for one consumer (attn11, naad or svara) that needs the accuracy or the real-input
-form and says so.
+**Waits for** one consumer (attn11, naad or svara) that needs the accuracy or the real-input form and says so.
 
 **Today.** The twiddle recurrence is nearly all of `num_fft`'s error (see *`num_fft`'s twiddles* below). Repairing it
 in place would move bits for five consumers. Audio input is real, so half of each complex transform is wasted.
@@ -182,12 +156,12 @@ complex transform of n / 2 points. `num_fft` stays as it is.
   `num_idst_into` are tested bit for bit against `num_dst` and `num_idst` (`tests/modules_c.tcyr`).
 - `_numx_sin_row` is the precedent for direct values: it took the DST's direct path from 7.6 units to 1.0.
 
-| Points | item above | table | real-input form | fill, once |
+| Points | `num_fft` now | table | real-input form | fill, once |
 |---:|---:|---:|---:|---:|
 | 256 | 12.7 µs | 9.9 µs | 6.0 µs | 2.6 µs |
 | 1,024 | 54.4 µs | 46.3 µs | 26.5 µs | |
 
-These are busy-host times. The first column has both changes of the item above.
+These are busy-host times. The first column is `num_fft` as it is since 3.6.1.
 
 Error, in units of 2^-53, recurrence against direct twiddles: 1.88 and 0.77 at 64 points, 4.06 and 1.11 at 256, 0.62
 and 0.25 at 1,024. ⚠ **These are not in the norm of the row below** (7.6 at 256 points); both describe the same
@@ -195,7 +169,7 @@ transform. Here the input is real, uniform in [0, 1), and the error is the rms o
 1,024) divided by the rms of the exact bins, against a 160-bit reference. Compare numbers only within one norm.
 [measured: scratch fftx prototype, 2026-12-22]
 
-**First step.** After the item above, ask attn11, naad and svara how much of their time the transform still takes. vansh
+**First step.** Ask attn11, naad and svara how much of their time the transform still takes. vansh
 does not need the real-input form: it already packs two real windows into one complex transform.
 
 **Done when.** At 256 points the error is at most 1.2 units in the norm above. The real-input form agrees with the
@@ -243,8 +217,6 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
   unmoved by correctly rounded sine and cosine. The direct DST's sine row took 7.6 to 1.0. The repair goes behind the
   planned transform in *Fourier transforms* above, where it moves nobody's bits; `num_fft` keeps its recurrence.
   [measured: scratch p3/acc2.cyr and judge.py, 2026-12-20]
-- **The DCT / DST crossover** *(no API)*: `_numx_use_fft` prices a direct term at the old cost of a sine call; a term is now a
-  table read, so the direct path should win for longer lengths than it is given.
 - **`vecval.cyr`'s cost** *(no API; no answer moves)*: f32 `dot` 18 ns against 2.9 for the f64 formula rounded once,
   `distance` 44 against 5; f64 `dot` 79 against 2.6, `length` 111 against 3.1; the integer tier 16.3 µs for a cancelling
   3-D dot inside the window and 61 µs for (3, 4, 0)·2¹⁰⁰⁰. To measure, each against these rows: a per-call scale for the
@@ -1265,41 +1237,21 @@ because once the reason is gone, "deferred with a reason" and "forgotten" look t
 
 ## Consumers
 
-**Sixteen repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2026-12-20. impetus,
-kana, prakash and pravash take it as `scope = "test"`:
+**26 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2026-12-30. All declare
+**3.6.0** and pin cyrius **6.7.24**, so each can take 3.6.1 with its tag alone:
+- attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, katachi, khanij, kimiya, kiran, naad,
+  nidhi, prani, raasta, svara, ushma, vanaspati, vansh;
+- as `scope = "test"`: impetus, kana, prakash, pravash, ranga.
 
-| hisab tag | cyrius pin | consumers |
-|---|---|---|
-| **3.5.0** | **6.7.18** | dhvani, garjan, ghurni, goonj, naad, nidhi, prani, svara |
-| **3.5.0** | **6.7.24** | hoosh, kana (test) |
-| **3.4.1** | **6.7.18** | attn11, impetus (test), kimiya, prakash (test), pravash (test), ushma |
+**Nine more repos carry a copy through another dependency**, each compiling it under its own pin, 6.7.24 in all nine (read
+2026-12-30 from each `lib/hisab.cyr` header): ayatsuri, jalwa, jivanu, shabda, shabdakosh, soorat, tara and tawami on
+3.6.0, and dravya on 3.4.1. ⚠ On 6.7.24 a release before 3.6.0 drops a NaN in a ray's box or an SDF, so dravya has that
+exposure. `ls ~/Repos/*/lib/hisab.cyr` lists all 35; the `[deps.hisab]` grep finds only the 26 direct ones.
 
-Read again on 2026-12-22: attn11, hoosh and kana now declare 3.6.0, and vansh and brahmanda are new on 3.6.0, so
-eighteen repos declare hisab directly. The rest of this section is as read on 2026-12-20.
-
-kana is new since the 2026-11-14 reading. Fourteen of the sixteen pin 6.7.18, below 3.6.0's floor, so each moves its
-`cyrius` pin with its tag; hoosh and kana can take 3.6.0 as they stand. ⚠ **hoosh and kana run 3.5.0 on 6.7.24**, where a
-release before 3.6.0 drops a NaN in a ray's box or an SDF. No consumer's source calls a colour name 3.6.0 renamed
-(grepped 2026-12-20).
-
-**Six more repos carry a copy through another dependency**, each compiling it under its own pin (read 2026-12-20 from each
-`lib/hisab.cyr` header):
-
-| repo | hisab | cyrius pin |
-|---|---|---|
-| jalwa, shabda, shabdakosh, soorat | 3.5.0 | 6.7.18 |
-| jivanu | 3.4.1 | 6.7.18 |
-| tara | 3.4.1 | 6.7.21 |
-
-tara has the same exposure to the NaN reading as hoosh and kana. `ls ~/Repos/*/lib/hisab.cyr` lists all twenty-two;
-the `[deps.hisab]` grep finds only the sixteen direct ones.
-
-**Three ports begin on the 3.6.0 tag**, and nothing in hisab holds them any longer: hisab-mimamsa (H1 to H5 before its
-M0), brahmanda (the quadrature rule, checked by its plan's §5 step 0) and raasta (the f32 vectors before M1, the
-orientation sign before M4). sharira and pramana are Cyrius ports with no `[deps.hisab]`: each carries a transcription
+sharira and pramana are Cyrius ports with no `[deps.hisab]`: each carries a transcription
 that 3.6.0 can replace (`src/vecmath.cyr`; `src/linalg.cyr`'s Jacobi and polynomial fit).
 
-**Not consumers** (read 2026-12-20): kiran, joshua and hisab-mimamsa have no `cyrius.cyml`; aethersafha is a Cyrius port
+**Not consumers** (read 2026-12-30): joshua has no `cyrius.cyml`; aethersafha is a Cyrius port
 and declares no `[deps.hisab]`; abaco's README calls hisab a sibling. `D162`
 
 ⚠ A consumer still on 2.x code meets the `Result` break silently: a `Result` in *argument* position degrades to its tag,

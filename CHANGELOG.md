@@ -1,5 +1,40 @@
 # Changelog
 
+## [3.6.1] - 2026-12-30 — the FFT takes under half its time, same bits
+
+No API change, and no output bit moves.
+
+### Performance
+- **`num_fft` takes 0.41 of 3.6.0's time at 256 points and 0.35 at 4,096**, and everything that calls it gains. A stage took its
+  blocks one by one and worked out the same twiddles for each. Now it takes them twiddle by twiddle, each formed once,
+  and the inner loop walks two raw pointers where it made six calls a butterfly. The pairs of a stage are disjoint and
+  each gets the same operands in the same order, so the bits are 3.6.0's.
+
+  | | 3.6.0 | now | |
+  |---|---:|---:|---:|
+  | `num_fft`, 256 points | 33.0 µs | 13.4 µs | 2.5× |
+  | `num_fft`, 4,096 | 766 µs | 268 µs | 2.9× |
+  | `num_ifft`, 1,024 | 174 µs | 72 µs | 2.4× |
+  | `num_fft_2d`, 64 × 64 | 947 µs | 503 µs | 1.9× |
+  | `num_dst`, 1,023 and 1,024 | 354 µs, 5.70 ms | 135 µs, 2.45 ms | 2.6×, 2.3× |
+  | `num_dct`, 1,000 and 1,024 | 1.45 ms, 271 µs | 790 µs, 237 µs | 1.8×, 1.1× |
+
+  [measured: scratch dt.cyr, one binary a tree, best of 10 alternating rounds, each pinned to one core, busy host, 2026-12-30]
+- attn11's `--hearing` run takes 80.0 s of processor time where it took 93.4 s, and prints the same lines.
+  [measured: attn11 1.19.1 with each bundle, side by side on a busy host, 2026-12-30]
+
+### Added
+- `tests/modules_c.tcyr`: `num_fft` and `num_ifft` against the recorded-twiddle transform behind `num_dst_into`, bit for bit
+  at every size from 2 to 4,096, also with -0, infinities and NaNs in the input. Six planted faults are caught, one that
+  only changes which NaN comes out among them.
+
+### Verified
+- **The bits:** 0 of 75,497,400 output words differ from 3.6.0's, at every power of two to 2^20, both directions, on nine kinds of
+  input (random, impulse, zeros of either sign, subnormal, wide, near overflow, infinities and NaNs, arbitrary bits); and 0
+  of 4,718,520 to 2^16 on aarch64 under qemu. [measured: scratch bits.cyr, both transforms in one binary, 2026-12-30]
+- **The callers:** attn11 1.19.1, naad 2.3.7, prakash 2.16.0, svara 3.15.0 and vansh 0.2.0 pass their suites with this bundle as with
+  3.6.0's (22,250 assertions), with the same output. [measured: `cyrius test` in scratch copies of each, 2026-12-30]
+
 ## [3.6.0] - 2026-12-20 — cyrius 6.7.24, correctly rounded trigonometry, value-type vectors, every open filing
 
 The consumer guide is **[docs/guides/migration-3.6.md](docs/guides/migration-3.6.md)**.

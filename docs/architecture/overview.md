@@ -3,8 +3,8 @@
 > Equation reference: see [`math.md`](math.md) (CGA operators + a catalogue index
 > of the library's other formula families).
 >
-> hisab v3.6.0 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
-> plus the bundle's `visibility.cyr` marker, 85,548 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
+> hisab v3.6.1 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
+> plus the bundle's `visibility.cyr` marker, 85,555 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
 > 6.7.24; a consumer needs cyrius ≥ 6.7.23 (`f32` returns; the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3
 > through 3.5.0).
 

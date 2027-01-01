@@ -75,7 +75,7 @@ still passes down to 610,000 KB and fails loudly below it.
 | `hisab.tcyr` | 1350 | Cross-module integration — ODE, optimization, sparse, PGS/LCP, ray-sphere, Newton, Euler identity, CGA (contraction/dual/projection), mat_new_guarded, diffgeo (sectional/Weyl/transport/Jacobi/forms), decomposition (SVD, QR, eigen), Krylov (GMRES) |
 | `edge_cases.tcyr` | 2055 | Degenerate inputs (zero-length normalize, singular inverse, parallel ray, division by zero, undefined variables) plus pinned invariants (bit-math/overflow/determinism, allocation-overflow guards — including the **upstream stdlib `mat_new`** CWE-190 contract, added 2.6.11), and `noise_perm` building its table on first use — this is the one suite with no other noise call |
 | `abuse.tcyr` | 2759 | Hostile input, added 2.9.0 — negative indices and counts, zero/one/overflow-prone dimensions, non-conformable operands, the designed-0 return of every capped constructor, degenerate geometry (zero extents/radii, coincident points, NaN/±Inf coordinates), bounded-work guarantees, and **canary checks** (a guard block allocated immediately after each out-buffer, asserted untouched — the only way a write-past-the-end shows up as a failure rather than as luck). Its known-defect register holds 11 entries: 10 crash-class defects in ten public functions, all repaired in 2.9.0 and asserted in the file, and `cmat_get` / `cmat_set`, a raw-accessor precondition kept unguarded by design. They are recorded rather than deleted |
-| **Total** | **17217** | |
+| **Total** | **17232** | |
 
 ⛔ **2.21.0 — THREE OF THOSE FIVE ROWS HAD BEEN STALE FOR RELEASES AND THE TABLE
 COULD NOT ANNOUNCE IT.** They summed to **3574** against a published total of

@@ -1,4 +1,5 @@
-# calc_ext.cyr -- multivariate calculus, adaptive integration, advanced splines, 3D Perlin noise
+# calc_ext.cyr -- multivariate calculus, adaptive integration, advanced splines, 3D Perlin noise, 3D noise with a
+# period (Perlin and cells)
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/calc_ext.cyr" after what it requires
 # Requires: src/calc.cyr, src/error.cyr, src/f64_util.cyr, src/heap.cyr, src/vec2.cyr, src/vec3.cyr
 #   (stdlib resolves via cyrius.cyml [deps])
@@ -35,6 +36,8 @@ var _CALCX_F64_2_POW_M40 = 0x3D70_0000_0000_0000;  # 2^-40
 # (_calcx_as_floor).
 var _CALCX_F64_2_POW_M47 = 0x3D00_0000_0000_0000;  # 2^-47
 var _CALCX_F64_2_POW_M6 = 0x3F90_0000_0000_0000;  # 2^-6
+# The grain of a cell noise point's place in its cell (_calcx_cells).
+var _CALCX_F64_2_POW_M21 = 0x3EA0_0000_0000_0000;  # 2^-21
 
 # ⛔ 3.3.3 — `_CALCX_F64_1E_NEG30` NO LONGER DECIDES A FLAT SEGMENT IN ANY SET 3.3.3
 # SPLINES ITSELF. It is calc_monotone_cubic's 3.3.2 flat-secant threshold: an absolute
@@ -3061,5 +3064,414 @@ public fn fbm_3d_checked(x, y, z, octaves, freq, amp, persistence, out) {
     # Here max_amp is 0 only for weights that cancel, which have no mean.
     if (f64_eq(max_amp, 0) == 1) { return Err(HSB_ERR_DIVISION_BY_ZERO); }
     store64(out, f64_div(sum, max_amp));
+    return Ok(0);
+}
+
+# ================================================================
+# 8. 3D NOISE WITH A PERIOD (3.7.0)
+# ================================================================
+# Noise that goes over into itself, for a texture that is laid beside its own copy: along each
+# axis the field repeats after a whole number of lattice cells that the caller names. Asked for by
+# kiran and soorat for clouds (docs/development/issues/archived/
+# 2026-12-31-no-cell-noise-in-3d-and-no-noise-that-repeats.md).
+#   perlin_3d_periodic   perlin_3d with a period of 1 to 256 cells along each axis
+#   fbm_3d_periodic      its octaves' weighted mean, each octave's period double the last one's
+#   cell_noise_3d        the distances to the nearest and second nearest point (Worley 1996)
+#   cell_fbm_3d          their octaves' weighted means
+# THE PERIOD IS EXACT: a coordinate reaches a field as its cell's index modulo the period and its
+# place in the cell, x - floor(x), so wherever x + period is itself a double, both give the same
+# bits: the difference is exact there. (It rounds only for an x in (-1/2, 0) with more bits than
+# 1 + x has room for, and then x + period rounds too.) To fill a texture of n texels that holds p
+# cells, read texel i at i * p / n: texel n is texel 0.
+
+# The largest period of the cell noise: up to 2^52 a double in a cell still tells its two halves
+# apart; an index, a neighbour's index and a period's double stay exact as f64 and i64.
+enum _CalcxPeriod { _CALCX_CELL_PERIOD_MAX = 4503599627370496; }
+
+# The lattice cell index c -- the floor of a coordinate, an integer-valued f64 -- modulo the
+# period p (1 to 2^52), as an integer in [0, p). Below 2^63 in magnitude f64_to(c) is exact; from
+# there on f64_fmod is, and f64_to would be the toolchain's (_calcx_perlin_cell). A NaN or infinite c
+# returns 0: its caller's place in the cell is NaN already, and so is the noise.
+fn _calcx_cell_mod(c, p) {
+    var r = 0;
+    if (f64_lt(f64_abs(c), _CALCX_F64_2_POW_63) == 1) {
+        r = f64_to(c) % p;
+    } elif (f64_lt(f64_abs(c), F64_POS_INF) == 1) {
+        r = f64_to(f64_fmod(c, f64_from(p)));
+    }
+    if (r < 0) { r = r + p; }
+    return r;
+}
+
+# Internal: perlin_3d's field with the lattice closed after px, py, pz cells (each 1 or more): the
+# corner past a period's last cell is the first one's. The corners' hashes, the gradients and the
+# blend are perlin_3d's, operation for operation; where the period is a multiple of 256 the closed
+# corner hashes as the open one does, so the bits are perlin_3d's. Past 256 the field repeats
+# after the period, and its corners' hashes, noise_perm's 256 entries, already within it.
+fn _calcx_perlin_closed(x, y, z, px, py, pz) {
+    var xf = f64_floor(x);
+    var yf = f64_floor(y);
+    var zf = f64_floor(z);
+    var xi = _calcx_cell_mod(xf, px);
+    var yi = _calcx_cell_mod(yf, py);
+    var zi = _calcx_cell_mod(zf, pz);
+    var xj = xi + 1;
+    var yj = yi + 1;
+    var zj = zi + 1;
+    if (xj == px) { xj = 0; }
+    if (yj == py) { yj = 0; }
+    if (zj == pz) { zj = 0; }
+    yi = yi & 255;
+    yj = yj & 255;
+    zi = zi & 255;
+    zj = zj & 255;
+
+    var xfr = f64_sub(x, xf);
+    var yfr = f64_sub(y, yf);
+    var zfr = f64_sub(z, zf);
+    var u = ease_in_out_smooth(xfr);
+    var v = ease_in_out_smooth(yfr);
+    var w = ease_in_out_smooth(zfr);
+
+    # The 8 corners' hashes, each prefix read once
+    var ha = noise_perm(xi & 255);
+    var hb = noise_perm(xj & 255);
+    var haa = noise_perm(ha + yi);
+    var hab = noise_perm(ha + yj);
+    var hba = noise_perm(hb + yi);
+    var hbb = noise_perm(hb + yj);
+
+    var xfr1 = f64_sub(xfr, F64_ONE);
+    var yfr1 = f64_sub(yfr, F64_ONE);
+    var zfr1 = f64_sub(zfr, F64_ONE);
+    var g000 = _grad3(noise_perm(haa + zi), xfr, yfr, zfr);
+    var g100 = _grad3(noise_perm(hba + zi), xfr1, yfr, zfr);
+    var g010 = _grad3(noise_perm(hab + zi), xfr, yfr1, zfr);
+    var g110 = _grad3(noise_perm(hbb + zi), xfr1, yfr1, zfr);
+    var g001 = _grad3(noise_perm(haa + zj), xfr, yfr, zfr1);
+    var g101 = _grad3(noise_perm(hba + zj), xfr1, yfr, zfr1);
+    var g011 = _grad3(noise_perm(hab + zj), xfr, yfr1, zfr1);
+    var g111 = _grad3(noise_perm(hbb + zj), xfr1, yfr1, zfr1);
+
+    var x00 = calc_lerp(g000, g100, u);
+    var x10 = calc_lerp(g010, g110, u);
+    var x01 = calc_lerp(g001, g101, u);
+    var x11 = calc_lerp(g011, g111, u);
+    return calc_lerp(calc_lerp(x00, x10, v), calc_lerp(x01, x11, v), w);
+}
+
+# 1 when px, py and pz are periods of the Perlin forms, 1 to 256, else 0.
+fn _calcx_perlin_periods(px, py, pz) {
+    if (px < 1 || py < 1 || pz < 1) { return 0; }
+    if (px > 256 || py > 256 || pz > 256) { return 0; }
+    return 1;
+}
+
+# perlin_3d_periodic(x, y, z, px, py, pz, out) -> Result
+# perlin_3d that repeats after px, py and pz lattice cells along x, y and z: integers from 1 to 256,
+# the length of noise_perm's table. Writes the noise value (f64, perlin_3d's range) to out.
+# Returns Ok(0). The field is continuous across the seam, and its bits at x and at x + px are the
+# same wherever x + px is exact. At a period of 256 along an axis that axis is perlin_3d's: with all
+# three, every value is perlin_3d's, bit for bit. So is every value whose cell and its next one are
+# inside [0, period) on each axis, at any period. A NaN or infinite coordinate writes NaN, as Ok, as
+# perlin_3d returns it.
+# Err(HSB_ERR_INVALID_INPUT) for a period outside 1 to 256, with `out` untouched.
+# [measured: tests/modules_d.tcyr, group "3.7.0 noise: perlin_3d_periodic"]
+#must_use
+public fn perlin_3d_periodic(x, y, z, px, py, pz, out) {
+    if (_calcx_perlin_periods(px, py, pz) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    store64(out, _calcx_perlin_closed(x, y, z, px, py, pz));
+    return Ok(0);
+}
+
+# Internal: twice the period p of a Perlin octave. A multiple of 256 stays 256: noise_perm's table
+# closes there by itself, so the field is the same, and no period grows past 2^16.
+fn _calcx_perlin_twice(p) {
+    if ((p & 255) == 0) { return 256; }
+    return p * 2;
+}
+
+# Internal: a weight w brought to [1/2, 1) in magnitude by a power of two, with the n sums at sums, so
+# that no weight overflows (as in _calcx_fbm_3d_pass) and their ratios are kept. Returns the weight;
+# a NaN or infinite one stays so.
+fn _calcx_fbm_scale(w, sums, n) {
+    var k = ((w >> 52) & 0x7FF) - 1022;
+    var f1 = (1023 - k / 2) << 52;
+    var f2 = (1023 - (k - k / 2)) << 52;
+    for (var i = 0; i < n; i = i + 1) {
+        store64(sums + i * 8, f64_mul(f64_mul(load64(sums + i * 8), f1), f2));
+    }
+    return f64_mul(f64_mul(w, f1), f2);
+}
+
+# Internal: 1 when one of the n sums at sums is not finite.
+fn _calcx_fbm_over(sums, n) {
+    for (var i = 0; i < n; i = i + 1) {
+        if (((load64(sums + i * 8) >> 52) & 0x7FF) == 0x7FF) { return 1; }
+    }
+    return 0;
+}
+
+# Internal: fbm_3d_periodic's octaves: to s the weighted sum, and at s + 8 the weights' sum. With
+# scale = 1 the sums are rescaled as the weights grow (_calcx_fbm_scale), but not past the last
+# octave: a sum scaled down loses what falls below 2^-1074, so that pass is taken only where
+# the plain one overflowed.
+fn _calcx_perlin_octaves(s, x, y, z, px, py, pz, octaves, persistence, scale) {
+    store64(s, 0);
+    store64(s + 8, 0);
+    var w = F64_ONE;
+    for (var i = 0; i < octaves; i = i + 1) {
+        if (i > 0) {
+            w = f64_mul(w, persistence);
+            if (scale == 1) { w = _calcx_fbm_scale(w, s, 2); }
+            x = f64_mul(x, F64_TWO);
+            y = f64_mul(y, F64_TWO);
+            z = f64_mul(z, F64_TWO);
+            px = _calcx_perlin_twice(px);
+            py = _calcx_perlin_twice(py);
+            pz = _calcx_perlin_twice(pz);
+        }
+        store64(s, f64_add(load64(s), f64_mul(w, _calcx_perlin_closed(x, y, z, px, py, pz))));
+        store64(s + 8, f64_add(load64(s + 8), w));
+    }
+    return 0;
+}
+
+# fbm_3d_periodic(x, y, z, px, py, pz, octaves, persistence, out) -> Result
+# Octaves of perlin_3d_periodic: octave i (from 0) reads (x, y, z) * 2^i with the periods
+# (px, py, pz) * 2^i, so the whole sum repeats after px, py and pz cells of the FIRST octave; its
+# weight is persistence^i. Writes the octaves' weighted mean, sum(w_i n_i) / sum(w_i) (f64), to out.
+# px, py, pz are 1 to 256; the later octaves' periods may pass 256.
+# Returns Ok(0). For a persistence of 0 or more the mean lies in the octaves' range, approximately
+# [-1, 1]; a negative one leaves it, as in fbm_2d_checked (calc.cyr). One octave is
+# perlin_3d_periodic's value whatever the persistence, bit for bit but for a zero, which is +0. At
+# periods of 256 the value is fbm_3d_checked(x, y, z, octaves, 1, 1, persistence)'s, bit for bit, up
+# to 1024 octaves and while the sums are finite; where they overflow they are formed again,
+# rescaled. NaN, as Ok, where an octave's coordinate is not finite, and from two octaves on for a
+# NaN or infinite persistence.
+# Err(HSB_ERR_INVALID_INPUT) for a period outside 1 to 256 or octaves <= 0;
+# Err(HSB_ERR_DIVISION_BY_ZERO) when the weights sum to 0 (persistence = -1 with an even octave
+# count), whatever the coordinates; `out` is untouched on both.
+# [measured: tests/modules_d.tcyr, group "3.7.0 noise: fbm_3d_periodic"]
+#must_use
+public fn fbm_3d_periodic(x, y, z, px, py, pz, octaves, persistence, out) {
+    if (_calcx_perlin_periods(px, py, pz) == 0 || octaves <= 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var s: i64[2];
+    _calcx_perlin_octaves(&s, x, y, z, px, py, pz, octaves, persistence, 0);
+    if (_calcx_fbm_over(&s, 2) == 1) { _calcx_perlin_octaves(&s, x, y, z, px, py, pz, octaves, persistence, 1); }
+    if (f64_eq(load64(&s + 8), 0) == 1) { return Err(HSB_ERR_DIVISION_BY_ZERO); }
+    store64(out, f64_div(load64(&s), load64(&s + 8)));
+    return Ok(0);
+}
+
+# ---- cells ----
+
+# One step of splitmix64 (Steele, Lea and Flood 2014): h plus the golden gamma, finalized. It maps
+# the i64s one to one, so two cells in one row never share their chance. Integer arithmetic alone:
+# the same value on every target. `>>` is the logical shift.
+fn _calcx_mix(h) {
+    h = h + 0x9E3779B97F4A7C15;
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9;
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EB;
+    return h ^ (h >> 31);
+}
+
+# Internal: for one axis, the five cells from two before to two after the one a place is in, which is
+# cell i of a period p, f of the way through it: to ax, 5 words each, the offsets o (integers), the
+# squared distance from the place to each cell's near face, and its index modulo p. The place's own
+# cell comes first and then the two sides in turn, the nearer one first, so the squares never fall.
+fn _calcx_cell_axis(ax, f, i, p) {
+    var a2 = f64_mul(f, f);                            # one before: its near face is f away
+    var b1 = f64_sub(F64_ONE, f);                      # one after
+    var b2 = f64_mul(b1, b1);
+    var c1 = f64_add(F64_ONE, f);                      # two before
+    var c2 = f64_mul(c1, c1);
+    var d1 = f64_sub(F64_TWO, f);                      # two after
+    var d2 = f64_mul(d1, d1);
+    store64(ax, 0);
+    store64(ax + 40, 0);
+    if (f64_lt(f, F64_HALF) == 1) {
+        store64(ax + 8, -1);
+        store64(ax + 16, 1);
+        store64(ax + 24, -2);
+        store64(ax + 32, 2);
+        store64(ax + 48, a2);
+        store64(ax + 56, b2);
+        store64(ax + 64, c2);
+        store64(ax + 72, d2);
+    } else {
+        store64(ax + 8, 1);
+        store64(ax + 16, -1);
+        store64(ax + 24, 2);
+        store64(ax + 32, -2);
+        store64(ax + 48, b2);
+        store64(ax + 56, a2);
+        store64(ax + 64, d2);
+        store64(ax + 72, c2);
+    }
+    for (var k = 0; k < 5; k = k + 1) {
+        var m = i + load64(ax + k * 8);
+        while (m < 0) { m = m + p; }
+        while (m >= p) { m = m - p; }
+        store64(ax + 80 + k * 8, m);
+    }
+    return 0;
+}
+
+# Internal: the distances (not squared) from (x, y, z) to the nearest and second nearest of the
+# points, one in each cell, of the lattice closed after px, py, pz cells, to out (2 f64s). The
+# periods are 1 to 2^52.
+# A cell's point lies at k / 2^21 of the cell's width along each axis, k three 21-bit fields of its
+# chance, which mixes the seed and the cell's three indices in turn.
+# Every point that can be one of the two is looked at, so the distances are the field's, and
+# continuous. The cells two away are enough, and the nearest 27 are not: a place d from the nearest
+# face of its cell, 0 <= d <= 1/2, has its own cell's point within sqrt(3), and the one behind that
+# face within sqrt((1 + d)^2 + 2 (1 - d)^2) = sqrt(3 - 2d + 3d^2) <= sqrt(3) too, while the cells two
+# away begin at 1 + d and those three away at 2 + d. A cell whose near faces are as far as the second
+# distance so far is passed over, and with it, the cells being in rising order, the rest of its row:
+# each component, its square and their sum round monotonically, so no point of such a cell would
+# come out nearer.
+# [measured: tests/modules_d.tcyr, group "3.7.0 noise: cell_noise_3d is the nearest and second nearest of every point"]
+fn _calcx_cells(x, y, z, px, py, pz, seed, out) {
+    var xf = f64_floor(x);
+    var yf = f64_floor(y);
+    var zf = f64_floor(z);
+    var fx = f64_sub(x, xf);
+    var fy = f64_sub(y, yf);
+    var fz = f64_sub(z, zf);
+    # A NaN or infinite coordinate has no place in a cell: fx, fy or fz is NaN, and both distances.
+    var at = f64_add(f64_add(fx, fy), fz);
+    if (f64_eq(at, at) == 0) {
+        store64(out, 0x7FF8000000000000);   # quiet NaN
+        store64(out + 8, 0x7FF8000000000000);   # quiet NaN
+        return 0;
+    }
+    var ax: i64[15];
+    var ay: i64[15];
+    var az: i64[15];
+    _calcx_cell_axis(&ax, fx, _calcx_cell_mod(xf, px), px);
+    _calcx_cell_axis(&ay, fy, _calcx_cell_mod(yf, py), py);
+    _calcx_cell_axis(&az, fz, _calcx_cell_mod(zf, pz), pz);
+    var n1 = F64_POS_INF;
+    var n2 = F64_POS_INF;
+    var s0 = _calcx_mix(seed);
+    for (var a = 0; a < 5; a = a + 1) {
+        var bx = load64(&ax + 40 + a * 8);
+        if (f64_lt(bx, n2) == 0) { break; }
+        var ox = load64(&ax + a * 8);
+        var hx = _calcx_mix(s0 ^ load64(&ax + 80 + a * 8));
+        for (var b = 0; b < 5; b = b + 1) {
+            var bxy = f64_add(bx, load64(&ay + 40 + b * 8));
+            if (f64_lt(bxy, n2) == 0) { break; }
+            var oy = load64(&ay + b * 8);
+            var hy = _calcx_mix(hx ^ load64(&ay + 80 + b * 8));
+            for (var c = 0; c < 5; c = c + 1) {
+                if (f64_lt(f64_add(bxy, load64(&az + 40 + c * 8)), n2) == 0) { break; }
+                var h = _calcx_mix(hy ^ load64(&az + 80 + c * 8));
+                # o + k / 2^21 is exact: each component is one rounded difference from the place.
+                var kx = f64_from((ox << 21) + (h & 0x1FFFFF));
+                var ky = f64_from((oy << 21) + ((h >> 21) & 0x1FFFFF));
+                var kz = f64_from((load64(&az + c * 8) << 21) + ((h >> 42) & 0x1FFFFF));
+                var dx = f64_sub(f64_mul(kx, _CALCX_F64_2_POW_M21), fx);
+                var dy = f64_sub(f64_mul(ky, _CALCX_F64_2_POW_M21), fy);
+                var dz = f64_sub(f64_mul(kz, _CALCX_F64_2_POW_M21), fz);
+                var d = f64_add(f64_add(f64_mul(dx, dx), f64_mul(dy, dy)), f64_mul(dz, dz));
+                if (f64_lt(d, n1) == 1) {
+                    n2 = n1;
+                    n1 = d;
+                } elif (f64_lt(d, n2) == 1) {
+                    n2 = d;
+                }
+            }
+        }
+    }
+    store64(out, f64_sqrt(n1));
+    store64(out + 8, f64_sqrt(n2));
+    return 0;
+}
+
+# 1 when px, py and pz are periods of the cell noise, 1 to 2^52, else 0.
+fn _calcx_cell_periods(px, py, pz) {
+    if (px < 1 || py < 1 || pz < 1) { return 0; }
+    if (px > _CALCX_CELL_PERIOD_MAX || py > _CALCX_CELL_PERIOD_MAX || pz > _CALCX_CELL_PERIOD_MAX) { return 0; }
+    return 1;
+}
+
+# cell_noise_3d(x, y, z, px, py, pz, seed, out) -> Result
+# Cell noise (Worley 1996): space is cut into unit cells, each holds one point at a place chosen by
+# chance, and the noise at (x, y, z) is how far the points are. Writes two f64s to out: the distance
+# to the nearest point, and at out + 8 the distance to the second nearest, in cells' widths. The first
+# is never the larger, and neither passes sqrt 3. One less the first is round and bright at each point, the
+# edges clouds are given; the second less the first is 0 on the borders between the cells.
+# px, py, pz: after how many cells the points repeat along x, y and z: integers from 1 to 2^52. (A
+# period of 1 is one point and its copies, a grid.) seed: any i64; another seed, other points.
+# Returns Ok(0). Both are the field's true distances, to rounding, whichever cells the points lie
+# in: continuous everywhere and across the seam, the same bits at x and at x + px wherever x + px
+# is exact, and the same on every target. A NaN or infinite coordinate writes NaN to
+# both, as Ok. Allocates nothing.
+# Err(HSB_ERR_INVALID_INPUT) for a period outside 1 to 2^52, with `out` untouched.
+# [measured: tests/modules_d.tcyr, group "3.7.0 noise: cell_noise_3d"]
+#must_use
+public fn cell_noise_3d(x, y, z, px, py, pz, seed, out) {
+    if (_calcx_cell_periods(px, py, pz) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    _calcx_cells(x, y, z, px, py, pz, seed, out);
+    return Ok(0);
+}
+
+# Internal: cell_fbm_3d's octaves: to s the weighted sums of the two distances, and at s + 16 the
+# weights' sum; scale as in _calcx_perlin_octaves.
+fn _calcx_cell_octaves(s, x, y, z, px, py, pz, seed, octaves, persistence, scale) {
+    var d: i64[2];
+    store64(s, 0);
+    store64(s + 8, 0);
+    store64(s + 16, 0);
+    var w = F64_ONE;
+    for (var i = 0; i < octaves; i = i + 1) {
+        if (i > 0) {
+            w = f64_mul(w, persistence);
+            if (scale == 1) { w = _calcx_fbm_scale(w, s, 3); }
+            x = f64_mul(x, F64_TWO);
+            y = f64_mul(y, F64_TWO);
+            z = f64_mul(z, F64_TWO);
+            px = px * 2;
+            py = py * 2;
+            pz = pz * 2;
+            seed = _calcx_mix(seed);
+        }
+        _calcx_cells(x, y, z, px, py, pz, seed, &d);
+        store64(s, f64_add(load64(s), f64_mul(w, load64(&d))));
+        store64(s + 8, f64_add(load64(s + 8), f64_mul(w, load64(&d + 8))));
+        store64(s + 16, f64_add(load64(s + 16), w));
+    }
+    return 0;
+}
+
+# cell_fbm_3d(x, y, z, px, py, pz, seed, octaves, persistence, out) -> Result
+# Octaves of cell_noise_3d: octave i (from 0) reads (x, y, z) * 2^i with the periods
+# (px, py, pz) * 2^i, so the sum repeats after px, py and pz cells of the FIRST octave; its weight is
+# persistence^i. Writes two f64s to out: the octaves' weighted mean, sum(w_i d_i) / sum(w_i), of
+# the distances to the nearest point, and at out + 8 of those to the second nearest, each in the
+# widths of its own octave's cells, so that for a persistence of 0 or more the means keep
+# cell_noise_3d's ranges. Octave 0 takes the seed itself and each next one a seed mixed from the one
+# before's, so that the octaves' points are not one pattern at several sizes.
+# Returns Ok(0). One octave is cell_noise_3d, bit for bit, whatever the persistence. NaN, as Ok, where
+# an octave's coordinate is not finite, and from two octaves on for a NaN or infinite persistence.
+# Err(HSB_ERR_INVALID_INPUT) for octaves <= 0, a period below 1, or one that the last octave takes
+# past 2^52 (from a period of 4, 51 octaves are the most);
+# Err(HSB_ERR_DIVISION_BY_ZERO) when the weights sum to 0 (persistence = -1 with an even octave
+# count), whatever the coordinates; `out` is untouched on both.
+# [measured: tests/modules_d.tcyr, group "3.7.0 noise: cell_fbm_3d"]
+#must_use
+public fn cell_fbm_3d(x, y, z, px, py, pz, seed, octaves, persistence, out) {
+    if (octaves <= 0 || octaves > 53) { return Err(HSB_ERR_INVALID_INPUT); }
+    var most = _CALCX_CELL_PERIOD_MAX >> (octaves - 1);
+    if (px < 1 || py < 1 || pz < 1 || px > most || py > most || pz > most) { return Err(HSB_ERR_INVALID_INPUT); }
+    var s: i64[3];
+    _calcx_cell_octaves(&s, x, y, z, px, py, pz, seed, octaves, persistence, 0);
+    if (_calcx_fbm_over(&s, 3) == 1) { _calcx_cell_octaves(&s, x, y, z, px, py, pz, seed, octaves, persistence, 1); }
+    var ws = load64(&s + 16);
+    if (f64_eq(ws, 0) == 1) { return Err(HSB_ERR_DIVISION_BY_ZERO); }
+    store64(out, f64_div(load64(&s), ws));
+    store64(out + 8, f64_div(load64(&s + 8), ws));
     return Ok(0);
 }

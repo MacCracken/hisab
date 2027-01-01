@@ -21,11 +21,12 @@ var _IVL_F64_MAX     = 0x7FEF_FFFF_FFFF_FFFF;  # (2 - 2^-52) * 2^1023 = 1.797693
 var _IVL_F64_NEG_MAX = 0xFFEF_FFFF_FFFF_FFFF;  # -(2 - 2^-52) * 2^1023 = -1.7976931348623157e308
 # The outward-rounding helpers below use these: the Veltkamp split factor of Dekker's
 # product, 2^64 to lift a subnormal into the normal range, and ivl_sin's extremum-test
-# margin, (|x| + 4) * 2^-53.
+# margin, (|x| + 4) * 2^-53. From 2^53 up every double is an even integer (ivl_pow).
 var _IVL_SPLIT       = 0x41A0_0000_0200_0000;  # 2^27 + 1 = 134217729.0
 var _IVL_TWO64       = 0x43F0_0000_0000_0000;  # 2^64
 var _IVL_TWO_M53     = 0x3CA0_0000_0000_0000;  # 2^-53
 var _IVL_FOUR        = 0x4010_0000_0000_0000;  # 4.0
+var _IVL_TWO53       = 0x4340_0000_0000_0000;  # 2^53
 
 # Every interval this module returns is built here, so this is where the two
 # invariants live: lo <= hi, and lo < +Infinity and hi > -Infinity.
@@ -781,4 +782,228 @@ public fn ivl_sin(iv) {
     if (f64_gt(hi, F64_ONE) == 1) { hi = F64_ONE; }
     if (f64_lt(lo, f64_neg(F64_ONE)) == 1) { lo = f64_neg(F64_ONE); }
     return ivl_new(lo, hi);
+}
+
+# Enclosure of cos over the interval: ivl_sin's method (see there), for cos, which attains +1 at
+# 2k*PI and -1 at PI + 2k*PI. Between extrema it is monotone, so the endpoint values, each correctly
+# rounded and widened by one double (cos(+-0) = 1 is exact and is not), and +-1 for an extremum
+# inside, bound it; the result never leaves [-1, 1]. A span of a full period or more, an unbounded
+# one included, gives [-1, 1], and a NaN endpoint [NaN, NaN]. 0 when the allocation is refused.
+# The minimum's k-bounds move outward by ivl_sin's mu = (max(|a|, |b|) + 4) * 2^-53. Here the shift is
+# PI, not PI/2, and the margin still covers it: rounding a - PI, PI itself, TAU, the quotient and the
+# subtraction of mu leave a k-bound at most (0.54 |a| + 1.9) * 2^-53 off. The cost is ivl_sin's: a
+# bound of -1 for an endpoint that close to a minimum not contained. The maximum's need no margin,
+# since nothing is subtracted: TAU is under 2 PI by 0.351 * 2^-53 of it, so for a <= 2k PI the quotient
+# a / TAU is at most k (1 + 0.352 * 2^-53), which rounds to k or below, and b's mirrors it.
+# [measured: tests/modules_d.tcyr, group "3.7.0 interval: ivl_cos"]
+#must_use
+public fn ivl_cos(iv) {
+    var a = Interval_lo(iv);
+    var b = Interval_hi(iv);
+    if (f64_eq(a, a) == 0) { return ivl_new(a, a); }
+    if (f64_eq(b, b) == 0) { return ivl_new(b, b); }
+    # Not a span below a full period: a wider one, or NaN for two equal infinities set by hand.
+    if (f64_lt(f64_sub(b, a), F64_TAU) == 0) { return ivl_new(f64_neg(F64_ONE), F64_ONE); }
+    var ca = ganita_f64_cos_cr(a);
+    var cb = ganita_f64_cos_cr(b);
+    var lo = hisab_min(_ivl_tr_dn(ca, a), _ivl_tr_dn(cb, b));
+    var hi = hisab_max(_ivl_tr_up(ca, a), _ivl_tr_up(cb, b));
+
+    # Maximum (+1) at 2k*PI: contained iff some integer k satisfies a/TAU <= k <= b/TAU.
+    if (f64_le(f64_ceil(f64_div(a, F64_TAU)), f64_floor(f64_div(b, F64_TAU))) == 1) { hi = F64_ONE; }
+
+    # Minimum (-1) at PI + 2k*PI, each bound moved outward by mu.
+    var mu = f64_mul(f64_add(hisab_max(f64_abs(a), f64_abs(b)), _IVL_FOUR), _IVL_TWO_M53);
+    var min_k_lo = f64_ceil(f64_sub(f64_div(f64_sub(a, F64_PI), F64_TAU), mu));
+    var min_k_hi = f64_floor(f64_add(f64_div(f64_sub(b, F64_PI), F64_TAU), mu));
+    if (f64_le(min_k_lo, min_k_hi) == 1) { lo = f64_neg(F64_ONE); }
+
+    if (f64_gt(hi, F64_ONE) == 1) { hi = F64_ONE; }
+    if (f64_lt(lo, f64_neg(F64_ONE)) == 1) { lo = f64_neg(F64_ONE); }
+    return ivl_new(lo, hi);
+}
+
+# Enclosure of ln over the interval, restricted to its positive part, as ivl_sqrt restricts to its
+# own domain: { ln x : x in iv, x > 0 }. ln increases, so for lo > 0 it is [ln lo, ln hi], each
+# correctly rounded and widened by one double; ln 1 = 0 is exact and is not. lo <= 0 < hi gives
+# (-Inf, ln hi]: ln falls without bound toward 0. hi <= 0 leaves no x, and the entire line comes
+# back, ivl_div's answer for a divisor of [0, 0]: it encloses the empty set and cannot be mistaken
+# for a bound. Whoever needs to know that ln has a value over all of iv tests Interval_lo(iv) > 0, as
+# sym_eval_interval does. A NaN endpoint gives [NaN, NaN]; 0 when the allocation is refused.
+# [measured: tests/modules_d.tcyr, group "3.7.0 interval: ivl_ln"]
+#must_use
+public fn ivl_ln(iv) {
+    var lo = Interval_lo(iv);
+    var hi = Interval_hi(iv);
+    if (f64_eq(lo, lo) == 0) { return ivl_new(lo, lo); }
+    if (f64_eq(hi, hi) == 0) { return ivl_new(hi, hi); }
+    if (f64_gt(hi, 0) == 0) { return ivl_new(_IVL_F64_NEG_INF, _IVL_F64_POS_INF); }
+    var ll: i64 = _IVL_F64_NEG_INF;
+    if (f64_gt(lo, 0) == 1) { ll = ganita_f64_ln_cr(lo); }
+    var lh: i64 = ganita_f64_ln_cr(hi);
+    if (lo != F64_ONE) { ll = _ivl_dn(ll); }
+    if (hi != F64_ONE) { lh = _ivl_up(lh); }
+    return ivl_new(ll, lh);
+}
+
+# ================================================================
+# Powers (3.7.0)
+# ================================================================
+
+# 1 when x^y has at most 53 bits, the last of them at 2^-1074 or above, else 0, for x > 0 other than
+# 1: pow then returned it exactly, or +Inf past the largest double. x = m * 2^e with m odd. A y with a
+# fraction n / 2^k, n odd, needs x to be a 2^k-th power (else x^y is irrational): the loop takes
+# square roots until y is an integer. Then 2^e gives 2^(e y), and m >= 3 gives m^y * 2^(e y), of at
+# most 53 bits only for y > 0 and m^y < 2^53. A y past 1100, an infinite one too, is answered 0
+# before e y can wrap.
+fn _ivl_pow_exact(x, y) {
+    var b = x;
+    var e = 0;
+    if (b < 0x0010_0000_0000_0000) {                   # a subnormal, scaled by 2^64 exactly
+        b = f64_mul(b, _IVL_TWO64);
+        e = 0 - 64;
+    }
+    e = e + (b >> 52) - 1075;
+    var m = (b & 0x000F_FFFF_FFFF_FFFF) | 0x0010_0000_0000_0000;
+    while ((m & 1) == 0) {
+        m = m >> 1;
+        e = e + 1;
+    }
+    while (f64_eq(f64_floor(y), y) == 0) {
+        if ((e & 1) == 1) { return 0; }
+        var r = f64_to(f64_sqrt(f64_from(m)));         # exact when m is a square: m < 2^53
+        if (r * r != m) { return 0; }
+        m = r;
+        e = e / 2;
+        y = f64_mul(y, F64_TWO);
+    }
+    if (f64_gt(f64_abs(y), f64_from(1100)) == 1) { return 0; }
+    var n = f64_to(y);
+    if (m > 1 && n < 0) { return 0; }
+    var p = 1;
+    if (m > 1) {
+        for (var i = 0; i < n; i = i + 1) {
+            if (p > 0x001F_FFFF_FFFF_FFFF / m) { return 0; }   # 2^53 or more; p * m itself can wrap
+            p = p * m;
+        }
+    }
+    if (e * n < 0 - 1074) { return 0; }
+    return 1;
+}
+
+# Which way v, x^y correctly rounded, was rounded, for x >= 0: 1 up, -1 down, 0 when it is exact (a
+# power of 0 or 1, or _ivl_pow_exact's), and 2 when it is not and the side is not known. y = 2, -1 and
+# 1/2 are a product, a quotient and a root, whose side _ivl_cmp_prod decides. An infinite end of x or
+# y needs no case of its own: v is then 0 or +Inf, and widening it gives the end the corner beside
+# it has, or one ivl_new puts back.
+fn _ivl_pow_dir(x, y, v) {
+    if (f64_eq(x, 0) == 1 || x == F64_ONE) { return 0; }
+    if (y == F64_TWO) { return _ivl_dir(0, x, x, v); }
+    if (f64_eq(y, f64_neg(F64_ONE)) == 1) { return _ivl_dir(1, F64_ONE, x, v); }
+    if (y == F64_HALF) { return _ivl_cmp_prod(v, v, x); }
+    if (_ivl_pow_exact(x, y) == 1) { return 0; }
+    return 2;
+}
+
+# Widen the hull h ({ lo, hi }) by x^y, or by -(x^y) when neg is 1, rounded outward; x >= 0.
+fn _ivl_pow_join(h, x, y, neg) {
+    var v = ganita_f64_pow_cr(x, y);
+    var d = _ivl_pow_dir(x, y, v);
+    var l: i64 = v;
+    var u: i64 = v;
+    if (d > 0) { l = _ivl_dn(l); }
+    if (d == 2 || d < 0) { u = _ivl_up(u); }
+    if (f64_lt(l, 0) == 1) { l = 0; }                  # below an underflow: x^y > 0
+    if (neg == 1) {
+        var t = l;
+        l = f64_sub(0, u);
+        u = f64_sub(0, t);
+    }
+    store64(h, hisab_min(load64(h), l));
+    store64(h + 8, hisab_max(load64(h + 8), u));
+    return 0;
+}
+
+# Widen h by x^y (or -(x^y)) over the rectangle [x1, x2] x [y1, y2], 0 <= x1 <= x2. x^y =
+# e^(y ln x) is monotone in x for a fixed y and in y for a fixed x, so its least and greatest value
+# are at corners; where x is 0 or an end is infinite the corner is the limit, pow's own value there.
+fn _ivl_pow_rect(h, x1, x2, y1, y2, neg) {
+    _ivl_pow_join(h, x1, y1, neg);
+    if (x1 != x2) { _ivl_pow_join(h, x2, y1, neg); }
+    if (y1 != y2) {
+        _ivl_pow_join(h, x1, y2, neg);
+        if (x1 != x2) { _ivl_pow_join(h, x2, y2, neg); }
+    }
+    return 0;
+}
+
+# 1 when the integer-valued double n is odd. From 2^53 up in magnitude every double is even.
+fn _ivl_is_odd(n) {
+    if (f64_lt(f64_abs(n), _IVL_TWO53) == 0) { return 0; }
+    return f64_to(n) & 1;
+}
+
+# a ^ b: an interval that contains x^y for every x in a and y in b where x^y is a real number:
+# x > 0 with any y; x < 0 with an integer y; x = 0 with y >= 0 (0^0 = 1, as the evaluator's pow).
+#   - a above 0: the hull of the four corners, whatever b holds.
+#   - x below 0 takes b's integers alone: |x|^n over the even ones and -|x|^n over the odd ones, so
+#     [-2, 1]^[4, 4] is [0, 16] and [-2, 1]^[3, 3] is [-8, 1]. (Rust 1.3.0 took the corners for
+#     every base, [1, 16] for the first: it missed 0.)
+#   - a negative y against an a that holds 0 and more is ivl_div's case: 0 is left out of a and the
+#     result is unbounded on the side, or sides, x^y leaves by: [-1, 2]^[-2, -2] is [1/4, +Inf).
+#   - where no x^y is real (a below 0 with no integer in b; a = [0, 0] with b below 0) the entire line,
+#     ivl_div's answer for [0, 0].
+# Each corner is its correctly rounded power, one double outward; not widened where it is a double
+# exactly, and the tightest double for y = 2, -1 and 1/2. (Of two corners that round to one double the
+# inexact one still widens it, as 2^(2^-60) does 2^[0, 2^-60]; and for x below 0 an end of b from 2^53
+# up stands in for an integer beside it that is no double.) x^2 is narrower than x * x, whose two
+# factors range apart.
+# A NaN endpoint in either operand gives [NaN, NaN]. 0 when the allocation is refused.
+# [measured: tests/modules_d.tcyr, group "3.7.0 interval: ivl_pow"]
+#must_use
+public fn ivl_pow(a, b) {
+    var al = Interval_lo(a);
+    var ah = Interval_hi(a);
+    var bl = Interval_lo(b);
+    var bh = Interval_hi(b);
+    if (f64_eq(al, al) == 0) { return ivl_new(al, al); }
+    if (f64_eq(ah, ah) == 0) { return ivl_new(ah, ah); }
+    if (f64_eq(bl, bl) == 0) { return ivl_new(bl, bl); }
+    if (f64_eq(bh, bh) == 0) { return ivl_new(bh, bh); }
+    var h: i64[2];
+    store64(&h, _IVL_F64_POS_INF);
+    store64(&h + 8, _IVL_F64_NEG_INF);
+
+    # x >= 0, a zero taken as +0
+    if (f64_gt(ah, 0) == 1) {
+        var x1 = 0;
+        if (f64_gt(al, 0) == 1) { x1 = al; }
+        _ivl_pow_rect(&h, x1, ah, bl, bh, 0);
+    } elif (f64_eq(ah, 0) == 1) {
+        # x = 0 alone: 0 for a y above 0, 1 for y = 0
+        if (f64_gt(bh, 0) == 1) { _ivl_pow_join(&h, 0, F64_ONE, 0); }
+        if (f64_le(bl, 0) == 1 && f64_ge(bh, 0) == 1) { _ivl_pow_join(&h, 0, 0, 0); }
+    }
+
+    # x < 0 with b's integers n1 .. n2: the even ones, then the odd ones
+    var n1 = f64_ceil(bl);
+    var n2 = f64_floor(bh);
+    if (f64_lt(al, 0) == 1 && f64_le(n1, n2) == 1) {
+        var m1 = 0;
+        if (f64_lt(ah, 0) == 1) { m1 = f64_neg(ah); }
+        var m2 = f64_neg(al);
+        for (var q = 0; q < 2; q = q + 1) {
+            # The first and last of the parity. From 2^53 up the next integer may be no double: the
+            # end itself stands in for it, a wider range, where b holds more than the one integer.
+            var p1 = n1;
+            var p2 = n2;
+            if (_ivl_is_odd(n1) != q && f64_lt(f64_abs(n1), _IVL_TWO53) == 1) { p1 = f64_add(n1, F64_ONE); }
+            if (_ivl_is_odd(n2) != q && f64_lt(f64_abs(n2), _IVL_TWO53) == 1) { p2 = f64_sub(n2, F64_ONE); }
+            if (f64_le(p1, p2) == 1 && (f64_lt(n1, n2) == 1 || _ivl_is_odd(n1) == q)) {
+                _ivl_pow_rect(&h, m1, m2, p1, p2, q);
+            }
+        }
+    }
+    # Where no x^y is real nothing was joined: +Inf and -Inf, which ivl_new puts in order, the entire line.
+    return ivl_new(load64(&h), load64(&h + 8));
 }

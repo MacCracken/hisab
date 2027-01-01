@@ -28,22 +28,22 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - **Physics simulation** -- impetus
 - **Game engine** -- kiran
 
-## Current — v3.6.2
+## Current — v3.7.0
 
 **Status**:
-- Suite **16841** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2215, modules_d 2544, edge_cases 2040, abuse 2759.
-- Constant gate **614/614** (55 skipped), read exactly: hex enum members, function-local constants and
+- Suite **17217** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2215, modules_d 2920, edge_cases 2040, abuse 2759.
+- Constant gate **616/616** (55 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **944** declarations (1170 gate probes; all 1822 non-public probes refused),
+- Public surface **954** declarations (1180 gate probes; all 1856 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **562** benchmarks.
+- **573** benchmarks.
 - **38** modules in `[lib]` (37 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 85,799 lines, 4,440,312 B; its sidecar names 9
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 86,783 lines, 4,488,895 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (895 of 895); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (905 of 905); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -212,6 +212,12 @@ This section held 3.6.0 until 2026-12-20. Its new number is the maintainer's to 
 - **Workarounds below the new floor** *(no API)*: `m3_mul_vec3`'s hoisted z tail (6.6.5), `_ivl_sin_trusted` (6.6.9),
   `_lext_mat_all_finite` (ganita 1.2.12), `autodiff.cyr`'s closure recipe notes (6.6.16) and the bare-fncall gate (6.6.5)
   guard pins that can no longer compile the bundle. CLAUDE.md's rule is to revert each, or state another reason to keep it.
+- **The fBm sums lose low bits where their weights overflow** *(no API; moves bits of `fbm_2d_checked`, `fbm_3d_checked`,
+  `simplex_fbm_2d_checked` and `simplex_fbm_3d_checked`, there alone)*: the second pass rescales the sums once more after the last
+  octave, which can push them below 2^-1022. (0x3FE7B9D1E2F30415, 0x400A1B2C3D4E5F60, 0xBFF1122334455667), 3 octaves, frequency and
+  amplitude 1, persistence DBL_MAX gives 0x3FB73BEA2C7F8A80 in `fbm_3d_checked` where the third octave alone, which outweighs the
+  rest, is 0x3FB73BEA2C7F8A88. The repair is 3.7.0's own form in `calc_ext.cyr` (`_calcx_perlin_octaves`: rescale before an
+  octave, not after it). Found in review of 3.7.0. [low; measured: tests/modules_d.tcyr, group "3.7.0 noise: fbm_3d_periodic"]
 - **`num_fft`'s twiddles** *(no API; moves bits for attn11, naad, prakash, svara and vansh)*: the recurrence, reseeded
   every 64 steps, is nearly all of its error: 7.6 units of 2^-53 rms on 256 points and 8.7 on 1,024 (worst 53 and 69),
   unmoved by correctly rounded sine and cosine. The direct DST's sine row took 7.6 to 1.0. The repair goes behind the
@@ -809,44 +815,6 @@ merged tree for this list.
   pravash's `scripts/probes/p1_memory.tcyr` discards `spatial_hash_insert` / `spatial_hash_clear` results and
   warns under 3.5.0's `#must_use` (L2). [low; W8, L2]
 
-### **[3.7.0]** — the abaco bridge (additive; the pin is the maintainer's to move)
-
-Scheduled proactively by the maintainer on 2026-10-03, so abaco can build its Rust-era plan
-(`solve x^2 - 2 = 0`, interval-wrapped results) on hisab without having to ask. It adds public
-names, so it needs a minor. Its prerequisite, `D074`, shipped in 3.4.0: `expr_eval_checked`
-refuses an unbound name, which `expr_eval` read as 0.
-
-- **What Rust 1.3.0 shipped** (`src/symbolic/bridge.rs`, commit `bc09eb9`, unchanged through 1.4.0):
-  `solve_expr(expr, var, opts{x0 = 0, bracket, tol = 1e-12, max_iter = 100})` ran Newton on the
-  expression and its simplified derivative, with a bisection fallback only when Newton erred and a
-  bracket was given (that fallback returned Ok(midpoint) on exhaustion); `eval_verified(expr,
-  intervals)` evaluated a tree over intervals. `ExprValue` and its converters were transport only
-  and stay out of scope (port-audit).
-- **Port onto hisab's expression TREE** (abaco builds the tree; hisab has no tokenizer), each
-  `#must_use`, returning a Result and writing `out` only on Ok:
-  - `sym_solve(e, var_name, vars, x0, tol, max_iter, out)`: refuses an unbound name, a non-finite
-    x0, tol <= 0 or max_iter <= 0 before evaluating; then Newton on `e` and
-    `expr_simplify(expr_diff(e, var_name))` under `num_newton`'s contract. ⚠ `expr_diff`'s power
-    rule for an exponent that is not a CONST node gives NaN at x ≤ 0 (3.4.1, SYM-F1).
-  - `sym_solve_bracket(e, var_name, vars, x0, a, b, tol, max_iter, out)`: Newton, then bisection on
-    [a, b] when Newton errs or leaves the bracket; refuses a non-finite f(a)/f(b) or equal signs, and
-    returns `Err(NO_CONVERGENCE)` on exhaustion, as `num_bisection` does since 3.4.0.
-  - `sym_eval_interval(e, ivars, out)`: interval evaluation through `ivl_*`; needs new public
-    `ivl_cos`, `ivl_ln` and `ivl_pow` that are sound for every base sign (integer exponents by
-    parity, negative exponents through `ivl_div`'s unbounded rule, non-integer exponents and ln only
-    on lo > 0).
-- **Do not port Rust's defects**: its Pow corner rule is unsound across 0 ([-2, 1]^4 gave [1, 16];
-  the range is [0, 16]), and a free variable read as NaN (hisab's `expr_eval_checked` refuses it).
-- **Implementation notes, measured 2026-10-03**: routing through `num_newton` with the evaluator as
-  capturing closures built inside the hisab fn solves x^2 - 2 from 1.5 to 0x3FF6A09E667F3BCD,
-  bit-exact under cycc 6.6.3 and 6.6.14. Keep those closures inside a fn (the top-level `fncallN`
-  crash) and never `return` a `: stack` value from them (`D082`): both are fixed in cyrius 6.6.16,
-  but abaco pins 6.6.12. abaco 2.4.12's bundle and
-  hisab's compile together under abaco's pin 6.6.12 with no duplicate symbol.
-- **Tests**: Rust's cases as bit-exact fixtures (√2), a bracket case that really reaches the
-  fallback (x^2 - 2 from x0 = 0 on [1, 2]), the unbound-name and NaN-endpoint refusals, exhaustion,
-  and [-2, 1]^4 ⊇ [0, 16].
-
 ---
 
 ## Decisions owed — the maintainer's
@@ -1127,10 +1095,6 @@ says otherwise. Each part was optional in its filing.
   `svd_truncated`, `eigen_qr`, `svd_golub_kahan` and `opt_levenberg_marquardt`. The driver is a
   per-step consumer that needs one of them on its step path.
 
-**Noise for clouds.** The driver is soorat, for kiran 2.8.0.
-- **Cell noise in 3D, and a `perlin_3d` with a period** that the caller chooses
-  ([request](issues/2026-12-31-no-cell-noise-in-3d-and-no-noise-that-repeats.md), 2026-12-31).
-
 **Private flip and kernels.**
 - **Flip the `src/` modules `private` too, not only the bundle.**
   - 3.3.0 made `dist/hisab.cyr` private through `src/visibility.cyr`, which is every consumer's
@@ -1243,21 +1207,23 @@ because once the reason is gone, "deferred with a reason" and "forgotten" look t
 
 ## Consumers
 
-**26 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2026-12-30. attn11 declares
-**3.6.1**, the others **3.6.0**, and all pin cyrius **6.7.24**, so each can take 3.6.2 with its tag alone:
+**26 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2027-01-01. katachi and kiran
+declare **3.6.2**, attn11, dhvani, hoosh and vansh **3.6.1**, the others **3.6.0**, and all pin cyrius **6.7.24**, so each can
+take 3.7.0 with its tag alone:
 - attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, katachi, khanij, kimiya, kiran, naad,
   nidhi, prani, raasta, svara, ushma, vanaspati, vansh;
 - as `scope = "test"`: impetus, kana, prakash, pravash, ranga.
 
 **Nine more repos carry a copy through another dependency**, each compiling it under its own pin, 6.7.24 in all nine (read
-2026-12-30 from each `lib/hisab.cyr` header): ayatsuri, jalwa, jivanu, shabda, shabdakosh, soorat, tara and tawami on
-3.6.0, and dravya on 3.4.1. ⚠ On 6.7.24 a release before 3.6.0 drops a NaN in a ray's box or an SDF, so dravya has that
-exposure. `ls ~/Repos/*/lib/hisab.cyr` lists all 35; the `[deps.hisab]` grep finds only the 26 direct ones.
+2027-01-01 from each `lib/hisab.cyr` header): ayatsuri, jalwa, jivanu, shabda, shabdakosh, soorat and tara on 3.6.0, tawami on
+3.6.2, and dravya on 3.4.1. ⚠ On 6.7.24 a release before 3.6.0 drops a NaN in a ray's box or an SDF, so dravya has that
+exposure. `ls ~/Repos/*/lib/hisab.cyr` lists all 35; the `[deps.hisab]` grep finds only the 26 direct ones. soorat pins no
+hisab of its own, so 3.7.0's noise reaches it with the release of goonj or ushma that takes it, or with a pin of its own.
 
 sharira and pramana are Cyrius ports with no `[deps.hisab]`: each carries a transcription
 that 3.6.0 can replace (`src/vecmath.cyr`; `src/linalg.cyr`'s Jacobi and polynomial fit).
 
-**Not consumers** (read 2026-12-30): joshua has no `cyrius.cyml`; aethersafha is a Cyrius port
+**Not consumers** (read 2027-01-01): joshua has no `cyrius.cyml`; aethersafha is a Cyrius port
 and declares no `[deps.hisab]`; abaco's README calls hisab a sibling. `D162`
 
 ⚠ A consumer still on 2.x code meets the `Result` break silently: a `Result` in *argument* position degrades to its tag,
@@ -1272,7 +1238,7 @@ anything is wired up. Capabilities it names that hisab lacks are demand-gated ab
 | **kiran** | engine | projections, BVH, k-d tree, frustum (not in hisab) |
 | **joshua** | simulation | DOPRI45, BDF, symplectic, optimize |
 | **aethersafha** | compositor | projections, compositing, color |
-| **abaco** | expression eval | symbolic integrate/LaTeX/patterns, interval |
+| **abaco** | expression eval | `sym_solve`, `sym_eval_interval` (3.7.0), symbolic integrate/LaTeX/patterns, interval |
 | **hisab-mimamsa** | physics | tensors, Lie groups, diffgeo, CGA, `num_rk4_steps` |
 
 **Known caveat, carried forward: the no-hit path costs more since 2.9.x.**
@@ -1309,7 +1275,8 @@ prakash's num 2/7 → 2/9.
 | `eval("sin(pi/4)")` — tokenize + parse a string | parses and evaluates | -- (no tokenizer) | -- |
 | `expr_eval_checked(tree, vars)` (`expr_eval` through 3.3.7) — evaluate an expression TREE | -- | symbolic.cyr (23 fn at 3.3.1); ⚠ domain changed 2.11.2: `(-2)^3` was NaN for hisab's whole history, is -8 since | none |
 | `sym_integrate(e, var)`, `sym_to_latex(e)`, patterns | -- | symbolic_ext.cyr (25 fn) | none |
-| `ivl_*` interval arithmetic | -- | interval.cyr (15 fn) | none |
+| `sym_solve`, `sym_solve_bracket`, `sym_eval_interval` — solve a tree, evaluate it over intervals (3.7.0) | -- | symbolic_ext.cyr | none |
+| `ivl_*` interval arithmetic | -- | interval.cyr (18 fn since 3.7.0) | none |
 | `hvec3_cross(a, b)` and the vec family | -- | vec3.cyr | goonj 17/502, prakash 7/11, naad 5/45, dhvani 1/2 |
 | `geo_ray_sphere(ray, sphere)`, BVH | -- | geo.cyr, geo_advanced.cyr | goonj 4/5 (`geo_aabb_new`, `geo_ray_new`, `bvh_build`, `bvh_query_ray`) |
 | `calc_integral_simpson(&f, a, b, n, out)` -> `Result` | -- | calc.cyr, calc_ext.cyr | svara 2/11, naad 2/2, prani 1/2 (splines, `ease_in_out_smooth`) |
@@ -1321,7 +1288,7 @@ prakash's num 2/7 → 2/9.
 | `f64_fmod` scalar helper (and `f64_tan` through 3.3.3; ganita's from cyrius 6.6.13) | -- | f64_util.cyr | `f64_tan`: goonj 1/3, naad 1/1; `f64_fmod`: garjan 1/2 |
 
 **Hisab should never depend on abaco.** Abaco may optionally depend on hisab, and **today it does
-not** (measured 2026-09-14, re-read 2026-09-30):
+not** (measured 2026-09-14, re-read 2026-09-30; its manifest again 2027-01-01, abaco 2.11.0 on cyrius 6.7.24):
 - abaco's `cyrius.cyml` has no `[deps.hisab]`, its 22 source files call 0 hisab symbols, and its
   own README lists hisab as a *sibling* library, "not a consumer". The "abaco" row in the
   planned-consumer table above is therefore a plan on hisab's side only.

@@ -97,6 +97,11 @@
 > bridge") ports them onto hisab's expression TREE as `sym_solve`,
 > `sym_solve_bracket` and `sym_eval_interval`, without the Rust Pow corner rule's
 > unsoundness and without `ExprValue`, which stays out of scope.
+>
+> **Done 2027-01-01 (v3.7.0).** `solve_expr` is `sym_solve` and `sym_solve_bracket`, `eval_verified` is
+> `sym_eval_interval`, in `symbolic_ext.cyr`. They differ from Rust where Rust was wrong: [−2, 1]^4 is [0, 16] and not
+> [1, 16], a bisection that runs out of steps is an `Err` and not the last midpoint, and a free variable is refused
+> and not read as NaN. Nothing of the bridge is left to port but the transport form, which stays out.
 
 ## Summary
 
@@ -169,8 +174,8 @@ These were flagged as missing but ARE in the port:
 
 ### Other
 - Reverse-mode autodiff (Tape)
-- Symbolic: integration, LaTeX, pattern matching, bridge *(the bridge is not ported; see
-  the 2026-10-01 status)*
+- Symbolic: integration, LaTeX, pattern matching, bridge *(ported in 3.7.0 without its transport form; see
+  the 2027-01-01 status)*
 - Dual quaternions
 - Mat4 decompose/recompose
 - Parallel module (requires Cyrius threading) *(outdated: the cyrius 6.6.12 tag ships

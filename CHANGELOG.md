@@ -1,5 +1,84 @@
 # Changelog
 
+## [3.7.0] - 2027-01-01 — 3D noise that repeats, cell noise, and solving a tree
+
+Additive: no public name changes its meaning and no output bit moves. No toolchain move.
+
+### Added
+- **calc_ext: noise for a texture that is laid beside its own copy**, asked for by kiran and soorat for clouds
+  ([request](docs/development/issues/archived/2026-12-31-no-cell-noise-in-3d-and-no-noise-that-repeats.md)). Each takes a
+  period in lattice cells for each axis and gives the same bits a period away; none allocates.
+  - `perlin_3d_periodic(x, y, z, px, py, pz, out)`: `perlin_3d` with periods from 1 to 256. At 256 it is `perlin_3d`, bit for
+    bit.
+  - `fbm_3d_periodic(x, y, z, px, py, pz, octaves, persistence, out)`: the octaves' weighted mean. Octave i reads the place
+    and the periods times 2^i, so the sum repeats after the first octave's periods. At periods of 256 it is
+    `fbm_3d_checked`'s value at a frequency and amplitude of 1, bit for bit, up to 1,024 octaves and while its sums are finite.
+  - `cell_noise_3d(x, y, z, px, py, pz, seed, out)`: the distances to the nearest and the second nearest of one point
+    a cell (Worley 1996), two f64s, with periods from 1 to 2^52 and a seed. Both are the true distances. A search of the nearest
+    27 cells, as it is usually written, misses the second point at 102 of 3 million places, which shows as a jump.
+    [measured: scratch n2.cyr, 2027-01-01]
+  - `cell_fbm_3d(x, y, z, px, py, pz, seed, octaves, persistence, out)`: the two distances' weighted means over octaves, each
+    octave with a seed of its own.
+- **interval: `ivl_cos`, `ivl_ln`, `ivl_pow`.** `ivl_pow(a, b)` holds x^y for every sign of x: a negative x takes b's integers,
+  the even ones up and the odd ones down; a negative exponent over a base that holds 0 is unbounded, as `ivl_div` is. Exact
+  powers are not widened, and y = 2, −1 and 1/2 give the tightest doubles. `ivl_ln` takes the positive part, as `ivl_sqrt`
+  takes its own domain.
+- **symbolic_ext: what Rust 1.3.0 had for abaco, on hisab's expression tree** (`src/symbolic/bridge.rs`, without its
+  transport form):
+  - `sym_solve(e, var_name, vars, x0, tol, max_iter, out)`: Newton on a tree and its simplified derivative.
+  - `sym_solve_bracket(e, var_name, vars, x0, a, b, tol, max_iter, out)`: the same, and bisection on [a, b] when Newton fails or
+    meets a root outside. Running out of steps is `Err(HSB_ERR_NO_CONVERGENCE)`; Rust gave the last midpoint as an answer.
+  - `sym_eval_interval(e, ivars, out)`: an interval that holds the tree's value at every point of a box. Rust's power rule was
+    wrong across 0: [−2, 1]^4 gave [1, 16] there and gives [0, 16] here. Any depth, and a shared node is worked out about once.
+- `tests/modules_d.tcyr`: 376 assertions. Expected bits come from Python references written from the contracts (exact
+  rationals, 60-digit decimals, brute force over 343 cells).
+- `tests/hisab.bcyr`: 11 rows, registered last (`b370_*`).
+
+### What they cost
+| A texture of 128 × 128 × 128 over 4 cells | time of one core |
+|---|---:|
+| `perlin_3d_periodic` | 0.6 s |
+| `fbm_3d_periodic`, 4 octaves | 2.5 s |
+| `cell_noise_3d` | 1.8 s |
+| `cell_fbm_3d`, 3 octaves | 5.6 s |
+
+One call of `perlin_3d_periodic` takes what one of `perlin_3d` takes there. `ivl_cos` takes 0.3 µs, `ivl_ln` 0.2, `ivl_pow` 0.7 to
+0.8; `sym_solve` of x² − 2 from 1.5 takes 2.3 µs, `sym_solve_bracket` 11.4 when it has to bisect, and `sym_eval_interval` of
+cos x + eˣ x³ takes 4.0. The machine was busy, so read these as upper bounds.
+[measured: scratch tex.cyr, processor time; the b370 rows of tests/hisab.bcyr alone, least of three runs; a Ryzen 7 5800H with a load of
+25 on 16 threads, 2027-01-01]
+
+### Decided here
+- **The solvers do not use capturing closures**, which the roadmap's note proposed. cyrius gives a closure its block from the global
+  heap, outside a caller's `hisab_alloc_scope` (3.4.2), and stores through a refusal, exit 139. They hand `num_newton` and
+  `num_bisection` a plain function that reads the tree from static words, which are 0 again when the call returns.
+  [measured: scratch clos/c.cyr, cyrius 6.7.24, 2027-01-01]
+- **`sym_eval_interval` takes a power to a fraction over [0, b]**, where the roadmap's row wanted a base above 0: 0^(1/2) has a
+  value, 0. It refuses `ln` of an interval that reaches 0, a base that reaches below 0 unless the exponent is one integer, and
+  a base of 0 alone to an exponent that reaches below 0.
+
+### Verified
+- **Existing bits:** no line of an existing function changed, and every assertion of 3.6.2's suites passes as it stood. Nine rows over
+  `perlin_3d`, both sums, `ivl_*` and the tree walks read 0.82 to 1.03 of 3.6.2's times on the busy machine, with equal results.
+  [measured: scratch ab.cyr, five alternating rounds pinned to one core, minima, load 32, 2027-01-01]
+- **The intervals:** 0 of 30,000 random powers, 69,000 cosines and 35,000 logarithms leave part of the exact range outside, and no
+  value of 400,000 random trees at 3.4 million points lies outside its interval, poles aside.
+  [measured: scratch orc.py, orccl.py and fz2.cyr, an independent reviewer's, 2027-01-01]
+- **The cells:** 0 of 120,000 places differ from a search of all 343 cells around them. [measured: scratch b.cyr, the same, 2027-01-01]
+- **The targets:** the new assertions pass on x86_64, on aarch64 under qemu and on Windows under Wine, and under cyrius 6.7.23.
+- **The tests:** of 1,198 single-operator mutants of the new lines the suite caught 1,051. The other 146 that built were read one by one:
+  nine of them could change an answer and got assertions that catch them, and the rest cannot (a wider search, a longer loop, a
+  larger buffer). [measured: scratch mut.py, 2027-01-01]
+- An independent review of both halves found three defects before release, all repaired here: sums rescaled for a huge persistence
+  when nothing overflowed, `sym_solve_bracket` writing `out` beside an `Err`, and a bounded interval for 0^[−1, 1]. The
+  high-precision check found a fourth, an exactness test that wrapped an i64.
+- Not run: the whole benchmark harness, which needs 13 GB, since other work had the machine. The new rows ran alone.
+
+### Found, not repaired
+- **`fbm_2d_checked`, `fbm_3d_checked` and both `simplex_fbm_*_checked` lose low bits where their weights overflow.** They rescale
+  their sums once more after the last octave, which can push them below 2^-1022: three octaves at a persistence of DBL_MAX give
+  0x3FB73BEA2C7F8A80 for 0x3FB73BEA2C7F8A88. Only such weights reach it. Repairing it moves bits, which this release does not.
+
 ## [3.6.2] - 2026-12-30 — vectors square or parallel to each other cost about what any others do
 
 No API change, and no output bit moves.

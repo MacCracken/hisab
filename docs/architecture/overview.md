@@ -3,8 +3,8 @@
 > Equation reference: see [`math.md`](math.md) (CGA operators + a catalogue index
 > of the library's other formula families).
 >
-> hisab v3.6.2 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
-> plus the bundle's `visibility.cyr` marker, 85,668 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
+> hisab v3.7.0 — 37 math modules (3.6.0: `vecval.cyr`, `vecglam.cyr`) and the allocation scope (`heap.cyr`) in `src/`,
+> plus the bundle's `visibility.cyr` marker, 86,652 lines of Cyrius (`lib/` is vendored stdlib only). Compiled by cycc
 > 6.7.24; a consumer needs cyrius ≥ 6.7.23 (`f32` returns; the stdlib's `f64_fmod` / `f64_copysign`, ganita 1.5.1; 6.6.3
 > through 3.5.0).
 
@@ -51,7 +51,8 @@ hisab (Cyrius)
 ├── Calculus
 │   ├── calc.cyr           — Derivative, Simpson/Gauss-Legendre (composite, with a context), Bezier, easing, Perlin 2D
 │   ├── calc_ext.cyr       — Gradient/Jacobian/Hessian, adaptive Simpson, B-spline, NURBS,
-│   │                         Hermite TCB, monotone cubic, 3D Perlin noise
+│   │                         Hermite TCB, monotone cubic, 3D Perlin noise, 3D Perlin and cell noise with a
+│   │                         period (3.7.0)
 │   └── noise_simplex.cyr  — Simplex noise (2D/3D)
 │
 ├── Numerical
@@ -71,7 +72,8 @@ hisab (Cyrius)
 │
 ├── Symbolic
 │   ├── symbolic.cyr       — Expr tree, evaluate, differentiate, simplify, to_str
-│   └── symbolic_ext.cyr   — Symbolic integration, LaTeX rendering, pattern matching + rewrite
+│   └── symbolic_ext.cyr   — Symbolic integration, LaTeX rendering, pattern matching + rewrite; solving a tree,
+│                             evaluating it over intervals (3.7.0)
 │
 └── Other
     ├── autodiff.cyr       — Forward-mode duals AND a tape-based reverse mode: one sweep
@@ -115,7 +117,8 @@ re-derived 2026-11-14 on 3.4.2, which found every module but `error` and `f64_ut
 `heap`, whose `hisab_alloc` and `hisab_vec_new` every allocation now goes through, and nothing else moved;
 re-checked 2026-12-20 on 3.6.0, which found `vec3`, `interval` and every module above `vec3` needing `f64_util` for
 `hisab_max` / `hisab_min`, `tensor` and `einsum` needing `error` since 3.5.0's `_checked` accessors, `diffgeo` needing `f64_util` for
-`hisab_bits`, and `complex` needing it no longer, since `f64_copysign` is the stdlib's).
+`hisab_bits`, and `complex` needing it no longer, since `f64_copysign` is the stdlib's; the three changed modules re-checked
+2027-01-01 on 3.7.0, whose solvers and interval walk make `symbolic_ext` need `f64_util`, `interval` and `num`).
 [measured: scratch derive.py, cyrius check --with-deps per row and per row minus each member, 2026-11-14]
 Undefined *functions* count even when nothing calls them. A function is only a warning until
 something reaches it, and a set that leaves one out is a trap for whoever calls it next.
@@ -170,7 +173,7 @@ took any of the others through hisab's sidecar must declare it.
 | `num` | `error` `heap` |
 | `ode` | `error` `heap` |
 | `optimize` | `error` `heap` |
-| `symbolic_ext` | `error` `heap` `symbolic` |
+| `symbolic_ext` | `error` `f64_util` `heap` `interval` `num` `symbolic` |
 | `vec2` | `error` `heap` |
 | `vec3` | `error` `f64_util` `heap` |
 | `collision_core` | `error` `heap` |
@@ -209,7 +212,7 @@ Eight of them now go through public names or plain literals:
 - `geo_diff`→`geo`;
 - `lie_ext`→`lie`;
 - `num_ext`→`num`;
-- `symbolic_ext`→`symbolic`;
+- `symbolic_ext`→`symbolic` (since 3.7.0 also →`num` and →`interval`, by public names);
 - `linalg_precision`→`linalg_ext`.
 
 The ninth, `collision_core`→`geo_advanced`, ran UP the layering: MPR called EPA's helpers. The
@@ -284,5 +287,5 @@ Cyrius repo, and neither declares `[deps.hisab]`; abaco's README calls hisab a s
 | **kiran** | Projections, frustum, BVH, ray tests, easing |
 | **joshua** | DOPRI45, BDF, symplectic, optimization, PCG32 |
 | **aethersafha** | Projections, compositing, tone mapping, color |
-| **abaco** | Symbolic algebra, interval arithmetic — a plan on hisab's side only: abaco's README calls hisab a sibling, not a consumer |
+| **abaco** | Symbolic algebra, interval arithmetic, since 3.7.0 `sym_solve` and `sym_eval_interval` — a plan on hisab's side only: abaco's README calls hisab a sibling, not a consumer |
 | **hisab-mimamsa** | Tensors, Lie groups, diffgeo, complex LA, CGA |

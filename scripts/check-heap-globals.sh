@@ -164,6 +164,8 @@ ALLOW = {
     "_GA_UX": {"why": _NUM + "the static +x direction, three doubles, handed to a support function to read.",
                "sites": ["_ga_canon"]},
     "_GRAD3_TABLE": {"why": _NUM + "gradient components, doubles, in a static array.", "sites": ["_grad3_set"]},
+    "_SX_SV_ERR": {"why": _NUM + "the HSB_ERR_* code of an evaluation a solve could not make; _sx_solve_run sets "
+                   "it to 0 before the solve and again after it.", "sites": ["_sx_solve_at"]},
     "_lext_dz_stat": {"why": _NUM + "a static counter of lifts.", "sites": ["_lext_dz_lift"]},
     "_CGA_NULL_TBL": {"why": _NUM + "the built flag _cga_build_null_tbl returns (0 or 1); the table is the "
                                     "static _CGA_NT.", "sites": ["_cga_null_tbl"]},

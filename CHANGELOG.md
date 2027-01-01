@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.7.1] - 2027-01-01 — layered noise by another factor than 2
+
+Additive: no public name changes its meaning and no output bit moves. No toolchain move.
+
+### Added
+- **calc: `fbm_2d_lacunarity_checked(x, y, octaves, freq, lacunarity, amp, persistence, out)`**: `fbm_2d_checked` with what the
+  frequency is multiplied by from octave to octave as a parameter, as hisab 1.4's `fbm_2d` had it in Rust. Asked for by salai,
+  whose terrain lets the user choose it. `fbm_2d_checked` calls it with 2 and keeps its bits.
+  [measured: scratch d.cyr, one digest of 200,000 calls before and after, 2027-01-01]
+
 ## [3.7.0] - 2027-01-01 — 3D noise that repeats, cell noise, and solving a tree
 
 Additive: no public name changes its meaning and no output bit moves. No toolchain move.

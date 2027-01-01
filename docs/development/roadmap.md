@@ -1127,6 +1127,10 @@ says otherwise. Each part was optional in its filing.
   `svd_truncated`, `eigen_qr`, `svd_golub_kahan` and `opt_levenberg_marquardt`. The driver is a
   per-step consumer that needs one of them on its step path.
 
+**Noise for clouds.** The driver is soorat, for kiran 2.8.0.
+- **Cell noise in 3D, and a `perlin_3d` with a period** that the caller chooses
+  ([request](issues/2026-12-31-no-cell-noise-in-3d-and-no-noise-that-repeats.md), 2026-12-31).
+
 **Private flip and kernels.**
 - **Flip the `src/` modules `private` too, not only the bundle.**
   - 3.3.0 made `dist/hisab.cyr` private through `src/visibility.cyr`, which is every consumer's

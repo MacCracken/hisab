@@ -1,6 +1,6 @@
-# B-spline surfaces, and the directions of a curve: nothing in hisab gives either — built
+# B-spline surfaces, and the directions of a curve: nothing in hisab gives either — closed in 3.7.2
 
-**Status:** 🟢 **BUILT**, not released (`src/bspline.cyr`, [Unreleased] in the CHANGELOG). Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
+**Status:** ✅ **CLOSED in 3.7.2** (2027-01-01), by `src/bspline.cyr`. Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
 **Filed:** 2027-01-01, by nomi 0.5.0, on the maintainer's word (nomi's plan, R4).
 **Severity:** nothing is wrong in 3.7.1, and nobody waits: nomi 0.6.0 makes its own for now, and drops it when a release of hisab has this.
 

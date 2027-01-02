@@ -93,7 +93,7 @@ centre or radius returns nothing (3.3.3 returned every entry for a NaN radius).
 | **Geometry** | geo, geo_advanced, geo_diff, spatial | 9 primitives, 6 ray tests, closest-point queries, GJK/EPA 3D, MPR/XenoCollide narrowphase (in `geo_advanced` since 3.3.0), SDF+CSG, swept-AABB/TOI, conformal geometric algebra (5D CGA); spatial structures (BVH, k-d tree, octree, quadtree, spatial hash, whose queries also write caller storage); differentiable ray/surface intersection for **all six** primitives — plane, sphere, triangle, aabb, obb and capsule jets returning the full gradient from one evaluation |
 | **Collision** | collision_core, collision_mesh | Sequential-impulse contact solver, convex hull 2D (monotone chain), polygon triangulation (ear clipping), Delaunay (Bowyer-Watson), a constrained Delaunay triangulation that keeps given edges, tells inside from outside and takes further points, exact orientation signs in 2D and 3D, half-edge mesh, island detection (union-find) |
 | **Calculus** | calc, calc_ext, bspline, noise_simplex | B-spline curves and surfaces with their derivatives and bounds on them; differentiation, integration (Simpson, Gauss-Legendre, adaptive), Bezier/Catmull-Rom/B-spline/NURBS/Hermite TCB/monotone cubic, easing, Perlin 2D+3D, simplex noise, 3D noise that repeats after a period you choose (Perlin and cells, 3.7.0), gradient/Jacobian/Hessian |
-| **Numerical** | num, ode, optimize, linalg_ext, linalg_precision, num_ext | Root finding, FFT/DST/DCT/2D-FFT (DST also through a plan you keep, into your scratch), matrix-free linear CG, ODE (RK4, DOPRI45, BDF, symplectic, SDE), optimization (GD, CG, BFGS, L-BFGS, LM), sparse CSR, GMRES, PGS/LCP, SVD, eigendecomposition, compensated/high-precision linalg, number theory (primes, factorize, CRT, totient, Mobius), PCG32, Halton/Sobol, tridiagonal solver |
+| **Numerical** | num, ode, optimize, linalg_ext, linalg_precision, num_ext | Root finding, FFT/DST/DCT/2D-FFT (DST also through a plan you keep, into your scratch), matrix-free linear CG, ODE (RK4, DOPRI45, BDF, symplectic, SDE), optimization (GD, CG, BFGS, L-BFGS, LM), sparse CSR, GMRES, PGS/LCP, SVD, eigendecomposition, compensated/high-precision linalg, number theory (primes, factorize, CRT, totient, Mobius), PCG32 (since 3.7.2 with a stream, in your own memory), Halton/Sobol, tridiagonal solver |
 | **Complex** | complex | Complex numbers + matrices, Pauli/Dirac gamma matrices, matrix exponential |
 | **Lie groups** | lie, lie_ext | U(1), SU(2), SU(3) Gell-Mann, SO(3,1) Lorentz, SE(3)/SO(3), exponential/log maps, adjoint, BCH |
 | **Diff geometry** | diffgeo | Christoffel symbols, Riemann/Ricci/Einstein tensors, geodesic solver, Killing vectors, exterior algebra |
@@ -124,7 +124,7 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "math", "ganita", "tagged", "r
 
 [deps.hisab]
 git     = "https://github.com/MacCracken/hisab.git"
-tag     = "3.7.1"
+tag     = "3.7.2"
 modules = ["dist/hisab.cyr"]   # ~4.6 MB self-contained bundle (all 39 modules)
 # `dist/hisab.deps` is tracked as of 2.9.2 -- `cyrius deps` reads that sidecar and
 # pulls in the 9 stdlib leaves the bundle needs, so the `stdlib` list above only has
@@ -196,11 +196,11 @@ cyrius test tests/modules.tcyr      # 2996 per-module assertions (first part)
 cyrius test tests/modules_b.tcyr    # 1842 per-module assertions (second part)
 cyrius test tests/modules_c.tcyr    # 2215 per-module assertions (third part)
 cyrius test tests/modules_d.tcyr    # 2920 per-module assertions (the 3.5.0 repairs, 3.6.0, 3.7.0)
-cyrius test tests/modules_e.tcyr    # 247 per-module assertions (B-splines, kept edges, orient3d_sign)
+cyrius test tests/modules_e.tcyr    # 257 per-module assertions (3.7.2: B-splines, kept edges, orient3d_sign, pcg32_init)
 cyrius test tests/edge_cases.tcyr   # 2055 degenerate-input assertions
 cyrius test tests/abuse.tcyr        # 2759 hostile-input assertions (negative indices,
                                     #   zero/huge dimensions, non-conformable operands, canaries)
-cyrius bench tests/hisab.bcyr       # 588 benchmarks
+cyrius bench tests/hisab.bcyr       # 589 benchmarks
 cyrius fuzz                         # 5 fuzz targets with invariant checks
 ```
 
@@ -212,15 +212,15 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the full 
 
 | Metric | Value |
 |--------|-------|
-| Version | 3.7.1 |
+| Version | 3.7.2 |
 | Library | 39 modules (38 math, plus the allocation scope), ~88,900 lines of Cyrius |
-| Tests | 17479 assertions across 9 suites |
-| Benchmarks | 588 operations |
+| Tests | 17489 assertions across 9 suites |
+| Benchmarks | 589 operations |
 | Fuzz targets | 6 seeded generators with invariant checks (vec3, quat, ray, gcd, m4_inverse, einsum notation), plus the fixed self-test buffers |
 | CLI binary | ~307 KB static ELF (`build/hisab` — version smoke test only) |
 | Toolchain | Cyrius 6.7.24 |
 | Dependencies | the Cyrius stdlib only (sakshi 2.7.1 among its leaves since 3.4.2); no package, no third-party, no FFI/libc |
-| Security | No FFI, no libc, no third-party code — the Cyrius stdlib only. Every fallible entry point returns `Result<T, E>`; 366 `#must_use` annotations in `src/`, gated in CI because it is a *compiler* diagnostic a lint grep cannot see. The allocation and abort surfaces were swept in 2.12.0 and the guards are derived, not chosen. **The public API is declared (3.1.0) and enforced (3.3.0)**: every non-underscore top-level declaration carries `public`, the shipped bundle is `private` so a consumer naming anything else is refused at compile time (enum constants excepted: the language gives them no visibility, so a non-public enum's members are `_`-named), and `scripts/check-public-surface.sh` flips every module `private` in a scratch copy on each CI run to prove the surface complete and exact — with calls, never `&name` (a private fn was reachable through address-of on cycc 6.6.2/6.6.3; fixed in 6.6.4, and the gate keeps call probes because consumers build under their own pins). **Three open filings** in [docs/development/issues/](docs/development/issues/) (57 archived), all requests from ports and none a defect: a component-wise `abs` for the value-type vectors, a small bundle for them, and a complex Hermitian eigensolver with the checks beside it. 3.3.7 closed the previous four with paired runs on cyrius 6.6.14 and 6.6.20 — two in cyrius (top-level `fncallN` on a capturing closure crashed; a closure's `return` of a `: stack` value was booked against the enclosing fn; both fixed in 6.6.16) and two in ganita (`ganita_mat_svd` refused rank-deficient and tiny-rotation matrices and accepted non-finite input; both fixed in ganita 1.2.12). ganita's `atan2` filing closed in 3.3.4 when ganita 1.2.11 repaired it. The 3.2.1 benchmark-statistic filing was repaired upstream in cyrius 6.6.9 and closed here in 3.2.2 with a paired measurement. The cycc wrong-code defect 3.2.0 found (the register picker dropping an `f64v_*` destination-slot store, wrong on 6.6.0–6.6.4) was repaired upstream in 6.6.5 and closed here in 3.2.1. `m3_mul_vec3` keeps its hoisted form: every direct consumer pins cyrius 6.7.18 (manifests read 2026-11-14), past the fix, but jalwa, which carries the bundle through dhvani, pins 6.6.3, below it, and 3.3.7 timed the hoist the fastest of three forms. Since 3.2.0 every public struct is pinned to its exact measured `sizeof` — the layout contract's previous 32 assertions could not fail. Dated reports in [docs/audit/](docs/audit/) — the largest is the 2026-08-11 P(-1) sweep (52 reproduced, 21 confirmed, 2 refuted, **28 reproduced but never verified and recorded as such**). |
+| Security | No FFI, no libc, no third-party code — the Cyrius stdlib only. Every fallible entry point returns `Result<T, E>`; 366 `#must_use` annotations in `src/`, gated in CI because it is a *compiler* diagnostic a lint grep cannot see. The allocation and abort surfaces were swept in 2.12.0 and the guards are derived, not chosen. **The public API is declared (3.1.0) and enforced (3.3.0)**: every non-underscore top-level declaration carries `public`, the shipped bundle is `private` so a consumer naming anything else is refused at compile time (enum constants excepted: the language gives them no visibility, so a non-public enum's members are `_`-named), and `scripts/check-public-surface.sh` flips every module `private` in a scratch copy on each CI run to prove the surface complete and exact — with calls, never `&name` (a private fn was reachable through address-of on cycc 6.6.2/6.6.3; fixed in 6.6.4, and the gate keeps call probes because consumers build under their own pins). **Three open filings** in [docs/development/issues/](docs/development/issues/) (60 archived), all requests from ports and none a defect: a component-wise `abs` for the value-type vectors, a small bundle for them, and a complex Hermitian eigensolver with the checks beside it. 3.3.7 closed the previous four with paired runs on cyrius 6.6.14 and 6.6.20 — two in cyrius (top-level `fncallN` on a capturing closure crashed; a closure's `return` of a `: stack` value was booked against the enclosing fn; both fixed in 6.6.16) and two in ganita (`ganita_mat_svd` refused rank-deficient and tiny-rotation matrices and accepted non-finite input; both fixed in ganita 1.2.12). ganita's `atan2` filing closed in 3.3.4 when ganita 1.2.11 repaired it. The 3.2.1 benchmark-statistic filing was repaired upstream in cyrius 6.6.9 and closed here in 3.2.2 with a paired measurement. The cycc wrong-code defect 3.2.0 found (the register picker dropping an `f64v_*` destination-slot store, wrong on 6.6.0–6.6.4) was repaired upstream in 6.6.5 and closed here in 3.2.1. `m3_mul_vec3` keeps its hoisted form: every direct consumer pins cyrius 6.7.18 (manifests read 2026-11-14), past the fix, but jalwa, which carries the bundle through dhvani, pins 6.6.3, below it, and 3.3.7 timed the hoist the fastest of three forms. Since 3.2.0 every public struct is pinned to its exact measured `sizeof` — the layout contract's previous 32 assertions could not fail. Dated reports in [docs/audit/](docs/audit/) — the largest is the 2026-08-11 P(-1) sweep (52 reproduced, 21 confirmed, 2 refuted, **28 reproduced but never verified and recorded as such**). |
 
 ## License
 

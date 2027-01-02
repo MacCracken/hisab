@@ -28,22 +28,22 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - **Physics simulation** -- impetus
 - **Game engine** -- kiran
 
-## Current — v3.7.1 and what is unreleased
+## Current — v3.7.2
 
 **Status**:
-- Suite **17479** across nine harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2215, modules_d 2920, modules_e 247, edge_cases 2055, abuse 2759.
+- Suite **17489** across nine harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2215, modules_d 2920, modules_e 257, edge_cases 2055, abuse 2759.
 - Constant gate **621/621** (57 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **973** declarations (1249 gate probes; all 1924 non-public probes refused),
+- Public surface **974** declarations (1250 gate probes; all 1924 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **588** benchmarks.
+- **589** benchmarks.
 - **39** modules in `[lib]` (38 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 88,985 lines, 4,585,698 B; its sidecar names 9
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 88,987 lines, 4,586,368 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (919 of 919); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (920 of 920); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
@@ -1207,23 +1207,26 @@ because once the reason is gone, "deferred with a reason" and "forgotten" look t
 
 ## Consumers
 
-**26 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2027-01-01. katachi and kiran
-declare **3.6.2**, attn11, dhvani, hoosh and vansh **3.6.1**, the others **3.6.0**, and all pin cyrius **6.7.24**, so each can
-take 3.7.0 with its tag alone:
-- attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, katachi, khanij, kimiya, kiran, naad,
-  nidhi, prani, raasta, svara, ushma, vanaspati, vansh;
+**29 repos consume `dist/hisab.cyr` directly, SHA-locked**, read from each `cyrius.cyml` on 2027-01-01. salai declares **3.7.1**,
+joshua, katachi, kiran and nomi **3.6.2**, attn11, dhvani, hoosh and vansh **3.6.1**, the others **3.6.0**, and all pin cyrius
+**6.7.24**, so each can take 3.7.2 with its tag alone:
+- attn11, badal, brahmanda, dhvani, garjan, ghurni, goonj, hisab-mimamsa, hoosh, joshua, katachi, khanij, kimiya, kiran,
+  naad, nidhi, nomi, prani, raasta, salai, svara, ushma, vanaspati, vansh;
 - as `scope = "test"`: impetus, kana, prakash, pravash, ranga.
 
 **Nine more repos carry a copy through another dependency**, each compiling it under its own pin, 6.7.24 in all nine (read
 2027-01-01 from each `lib/hisab.cyr` header): ayatsuri, jalwa, jivanu, shabda, shabdakosh, soorat and tara on 3.6.0, tawami on
 3.6.2, and dravya on 3.4.1. ⚠ On 6.7.24 a release before 3.6.0 drops a NaN in a ray's box or an SDF, so dravya has that
-exposure. `ls ~/Repos/*/lib/hisab.cyr` lists all 35; the `[deps.hisab]` grep finds only the 26 direct ones. soorat pins no
+exposure. `ls ~/Repos/*/lib/hisab.cyr` lists all 38; the `[deps.hisab]` grep finds only the 29 direct ones. soorat pins no
 hisab of its own, so 3.7.0's noise reaches it with the release of goonj or ushma that takes it, or with a pin of its own.
 
 sharira and pramana are Cyrius ports with no `[deps.hisab]`: each carries a transcription
 that 3.6.0 can replace (`src/vecmath.cyr`; `src/linalg.cyr`'s Jacobi and polynomial fit).
 
-**Not consumers** (read 2027-01-01): joshua has no `cyrius.cyml`; aethersafha is a Cyrius port
+**3.7.2 was built for nomi**: with it nomi can drop its own B-spline evaluation and its own filling of a face with
+triangles, and it wants `orient3d_sign` for its 0.9.0. None of 3.7.2's new names is used in a sibling repo or the stdlib.
+
+**Not consumers** (read 2027-01-01): aethersafha is a Cyrius port
 and declares no `[deps.hisab]`; abaco's README calls hisab a sibling. `D162`
 
 ⚠ A consumer still on 2.x code meets the `Result` break silently: a `Result` in *argument* position degrades to its tag,

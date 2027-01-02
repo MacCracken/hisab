@@ -1,6 +1,6 @@
-# A triangulation that keeps given edges and takes further points, and which side of a plane a point is on, exactly — built
+# A triangulation that keeps given edges and takes further points, and which side of a plane a point is on, exactly — closed in 3.7.2
 
-**Status:** 🟢 **BUILT**, not released (`src/collision_mesh.cyr`, [Unreleased] in the CHANGELOG). Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
+**Status:** ✅ **CLOSED in 3.7.2** (2027-01-01), by `cdt_*` and `orient3d_sign` in `src/collision_mesh.cyr`. Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
 **Filed:** 2027-01-01, by nomi 0.5.0, on the maintainer's word (nomi's plan, R5).
 **Severity:** nothing is wrong in 3.7.1, and nobody waits: nomi 0.6.0 makes the first for itself for now and drops it when a release of hisab has it. The second is wanted for nomi 0.9.0.
 

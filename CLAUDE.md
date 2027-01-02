@@ -35,7 +35,7 @@ releases running. `grep -l '^\[deps\.hisab\]' ~/Repos/*/cyrius.cyml` finds the d
   compile the current bundle sits below the fix; their comments say why, not that they are required.
   A workaround for a defect fixed at or below the bundle's own floor protects no one: revert it, or
   keep it only for a reason its comment states (3.3.4 reverted `_cga_build_null_tbl`'s guard form).
-- joshua is **not** a consumer — a Rust repo with no `cyrius.cyml`. kiran and hisab-mimamsa are Cyrius ports now and
+- joshua, kiran and hisab-mimamsa are Cyrius ports now and
   declare `[deps.hisab]`, as impetus and kana do (test-scoped). aethersafha is a Cyrius port
   too, but declares no `[deps.hisab]`. abaco calls hisab a sibling, not a dependency.
 

@@ -419,7 +419,7 @@ rejected `_` digit separators, so it skipped 35 of 145 declarations while printi
     non-public probes refused. 6.6.2 still refuses the bundle; 6.6.3, 6.6.6, 6.6.9, 6.6.10, 6.6.12,
     6.6.13, 6.6.14, 6.6.20 and 6.7.9 run a cross-module consumer program, bit-identical except
     `cx_powf(·, ±Inf)` on 6.6.3 / 6.6.6.
-- **2027-01-01**: unreleased after v3.7.1, no toolchain move. `bspline.cyr`, the `cdt_*` functions and `orient3d_sign`.
+- **2027-01-01**: v3.7.2, no toolchain move. `bspline.cyr`, the `cdt_*` functions, `orient3d_sign` and `pcg32_init`.
   - **No heap and no module global is used**, so none of them adds to the process-global state above: the records and the
     triangulation are the caller's memory, and the exact steps' scratch is on the stack (29 KB at most).
   - **An independent review found a read past the caller's knots** (a last knot repeated more often than it has to be, when corners

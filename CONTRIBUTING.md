@@ -21,7 +21,7 @@ Thank you for your interest in contributing to Hisab.
 # Build
 cyrius build src/main.cyr build/hisab
 
-# Run all nine suites (17479 assertions). CI runs every tests/*.tcyr — running
+# Run all nine suites (17489 assertions). CI runs every tests/*.tcyr — running
 # fewer than nine locally skips a whole surface, not a handful of cases.
 cyrius test tests/hisab.tcyr
 cyrius test tests/foundation.tcyr

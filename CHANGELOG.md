@@ -1,12 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [3.7.2] - 2027-01-01 — curved surfaces, triangles that keep given edges, and random streams
 
 Additive: no public name changes its meaning and no output bit moves. No toolchain move.
 
 ### Added
 - **bspline: B-spline curves and surfaces, with and without weights** (`src/bspline.cyr`, a new module), asked for by nomi for the
-  exact faces of its solids ([request](docs/development/issues/2027-01-01-curved-surfaces-and-directions-of-a-curve.md)). The caller
+  exact faces of its solids ([request](docs/development/issues/archived/2027-01-01-curved-surfaces-and-directions-of-a-curve.md)). The caller
   keeps flat arrays of f64 and a record of them; nothing takes heap, nothing is global, and the bits are the same on every target.
   - `bspline_curve_init`, `bspline_surface_init`: check everything once, each number in the arrays, and fill the record
     (`BsplineCurve`, `BsplineSurface`). Any degree up to 31, any number of points and knots, weights up to 2^400 apart.
@@ -15,7 +15,7 @@ Additive: no public name changes its meaning and no output bit moves. No toolcha
   - `bspline_curve_second_bound(c, t0, t1, out)`, `bspline_surface_second_bound(s, u0, u1, v0, v1, out)`: upper bounds for the lengths of
     the second derivatives over a range. They say how large a flat triangle may be (Filip, Magedson and Markot 1986).
 - **collision_mesh: a constrained Delaunay triangulation that takes further points**, asked for by nomi for the faces of its solids
-  ([request](docs/development/issues/2027-01-01-triangles-that-keep-given-edges.md)). It lives in memory that the caller gives, in flat
+  ([request](docs/development/issues/archived/2027-01-01-triangles-that-keep-given-edges.md)). It lives in memory that the caller gives, in flat
   arrays that a record (`CdtMesh`) names: no heap, no global. Every decision is an exact sign, so the triangles are the same on every
   target, with four points on one circle as with any others.
   - `cdt_words(most)`: the memory it takes, 29 words for each point.
@@ -27,9 +27,13 @@ Additive: no public name changes its meaning and no output bit moves. No toolcha
   - `cdt_grow(m, mem, most)`: the same triangulation in more memory.
 - **collision_mesh: `orient3d_sign(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz)`**: on which side of the plane through a, b and c the
   point d is, exactly, for any finite coordinates. +1 is where a, b, c go round counter-clockwise, `orient2d_sign`'s rule in space.
+- **num: `pcg32_init(rng, seed, stream)`**: a PCG32 generator with a stream of the caller's choice, in 16 bytes of the caller's, asked for
+  by joshua's port ([request](docs/development/issues/archived/2027-01-01-pcg32-has-one-stream.md)). Seed 42 and stream 54 give the six
+  numbers of O'Neill's own demonstration. The two words can be kept in a struct, copied, saved and loaded. `pcg32_new(seed)` is now
+  this with stream 1, and gives the numbers it gave.
 - `tests/modules_e.tcyr`, a fifth part of the per-module suite. Expected values are formulas and exact fractions; the triangulation has a
   checker of its own in whole numbers.
-- `tests/hisab.bcyr`: 15 rows for the above, registered last (`bsp_*`, `cdt_*`, `o3d_*`).
+- `tests/hisab.bcyr`: 16 rows for the above, registered last (`bsp_*`, `cdt_*`, `o3d_*`, `pcg32_init`).
 
 ### What they cost
 | One call | time of one core |
@@ -56,7 +60,7 @@ The machine was busy, so read these as upper bounds.
 - **An independent review** with cases of its own, 65,000 triangulations and 540,000 orientations among them, found no wrong answer in either,
   and four faults at the edges of the splines and two slow shapes of input in the triangulation. All are repaired, and the suite holds a
   test for each but one: reading past the knots only shows where the memory ends, and was tried there in scratch.
-- Not run: the whole benchmark harness at its full length, which needs 13 GB, since other work had the machine. All its 588 rows ran
+- Not run: the whole benchmark harness at its full length, which needs 13 GB, since other work had the machine. All its rows ran
   with one round each, and the new ones alone at full length, so `bench-history.csv` has none of them yet.
 
 ### Fixed

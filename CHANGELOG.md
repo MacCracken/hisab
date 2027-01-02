@@ -54,9 +54,10 @@ The machine was busy, so read these as upper bounds.
 - **The tests:** of 2,587 single-operator mutants of the new lines that built, the suite caught 2,164. The other 423 were read: they change the
   size of a work array, the order in which points go in, a margin that was derived and not tuned, or nothing.
 - **An independent review** with cases of its own, 65,000 triangulations and 540,000 orientations among them, found no wrong answer in either,
-  and four faults at the edges of the splines and two slow shapes of input in the triangulation. All are repaired and have tests.
-- Not run: the whole benchmark harness, which needs 13 GB, since other work had the machine. The new rows ran alone, so
-  `bench-history.csv` has none of them yet.
+  and four faults at the edges of the splines and two slow shapes of input in the triangulation. All are repaired, and the suite holds a
+  test for each but one: reading past the knots only shows where the memory ends, and was tried there in scratch.
+- Not run: the whole benchmark harness at its full length, which needs 13 GB, since other work had the machine. All its 588 rows ran
+  with one round each, and the new ones alone at full length, so `bench-history.csv` has none of them yet.
 
 ### Fixed
 - `scripts/mutation-test.sh` refused to start since 3.5.0: `modules_d` was not on its list of suites. It and `modules_e` are now.

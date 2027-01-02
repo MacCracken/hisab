@@ -1,6 +1,6 @@
-# A triangulation that keeps given edges and takes further points, and which side of a plane a point is on, exactly — the triangulation is built
+# A triangulation that keeps given edges and takes further points, and which side of a plane a point is on, exactly — built
 
-**Status:** 🟡 **PARTLY BUILT**, not released (`src/collision_mesh.cyr`, [Unreleased] in the CHANGELOG): points 1 to 3. Point 4 is open. Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
+**Status:** 🟢 **BUILT**, not released (`src/collision_mesh.cyr`, [Unreleased] in the CHANGELOG). Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
 **Filed:** 2027-01-01, by nomi 0.5.0, on the maintainer's word (nomi's plan, R5).
 **Severity:** nothing is wrong in 3.7.1, and nobody waits: nomi 0.6.0 makes the first for itself for now and drops it when a release of hisab has it. The second is wanted for nomi 0.9.0.
 
@@ -41,6 +41,7 @@ cdt_keep_edge(m: *CdtMesh, a, b, border)                        Ok(0)
 cdt_mark_inside(m: *CdtMesh)                                    Ok(k): k triangles are inside
 cdt_insert(m: *CdtMesh, x: f64, y: f64, near)                   Ok(v): the point's number
 cdt_grow(m: *CdtMesh, mem, most)                                Ok(0)
+orient3d_sign(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz)   Ok(-1), Ok(0) or Ok(1); all twelve are f64
 ```
 
 Each returns a `Result`, and after an Err of any but `cdt_build` nothing has changed.
@@ -54,6 +55,11 @@ Each returns a `Result`, and after an Err of any but `cdt_build` nothing has cha
 | The same triangles on every target | One digest over 400 sets with edges and further points on x86_64, on aarch64 under qemu and on Windows under Wine. |
 | Tens of thousands of points in some 0.1 s | 32,000 points in 56 ms. nomi's case, a border of 400, two round holes of 200 and a lattice, 63,550 triangles: 57 ms. |
 | An end that is proven | Yes: the comment above `_cdt_clear` says why. 8,000 edges in the way of one, between two arcs, the worst shape found: 0.11 s. |
+
+`orient3d_sign` is +1 when d is on the side of the plane from which a, b, c go round counter-clockwise, the side that
+(b - a) x (c - a) points to. Shewchuk's `orient3d` has the opposite sign. All of 33,000 cases agree with Python fractions in each of its
+three steps: points nudged by units of the last place, whole numbers in one plane, coordinates from 2^-1074 to 2^1020. Where the
+answer is plain it costs 40 ns, for four points in one plane about 280 ns.
 
 What is different from the probe: places are f64 of any size, not whole numbers up to 2^27, and every question about them is
 answered exactly. There is no square around everything: outside of the hull are triangles with the point -1, so a loop over

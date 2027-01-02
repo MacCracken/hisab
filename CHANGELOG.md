@@ -25,9 +25,11 @@ Additive: no public name changes its meaning and no output bit moves. No toolcha
   - `cdt_mark_inside(m)`: which triangles an odd number of border edges lies between and far out. Holes and islands, whichever way they go.
   - `cdt_insert(m, x, y, near)`: one more point, with the triangulation, its kept edges and its inside as they should be.
   - `cdt_grow(m, mem, most)`: the same triangulation in more memory.
+- **collision_mesh: `orient3d_sign(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz)`**: on which side of the plane through a, b and c the
+  point d is, exactly, for any finite coordinates. +1 is where a, b, c go round counter-clockwise, `orient2d_sign`'s rule in space.
 - `tests/modules_e.tcyr`, a fifth part of the per-module suite. Expected values are formulas and exact fractions; the triangulation has a
   checker of its own in whole numbers.
-- `tests/hisab.bcyr`: 11 rows for the above, registered last (`bsp_*`, `cdt_*`).
+- `tests/hisab.bcyr`: 15 rows for the above, registered last (`bsp_*`, `cdt_*`, `o3d_*`).
 
 ### Fixed
 - `scripts/mutation-test.sh` refused to start since 3.5.0: `modules_d` was not on its list of suites. It and `modules_e` are now.

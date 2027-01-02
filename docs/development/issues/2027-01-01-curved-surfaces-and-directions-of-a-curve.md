@@ -51,13 +51,13 @@ Each returns a `Result`: Ok(0), or for a bound Ok(k), k the number of knots insi
 | Asked | Done |
 |---|---|
 | A curve, and a surface, with first and second derivatives, with and without weights | Yes. Without weights within 1 unit of 2^-53 of the span's size, each derivative times (2 degree / width) for each order; with weights from e^-1 to e within 24. |
-| How far it can bend | Yes, and never too small, rounding included: 0 of 17,280 bounds over boxes of random surfaces, flat ones among them, were below the exact length. Without weights it is mostly the length itself. With weights between e^-1 and e it is 1.1 times the length at the median box, and about 10 times or more in one box of ten, those that take in a whole patch. |
+| How far it can bend | Yes, and never too small, rounding included: 0 of 17,280 bounds over boxes of random surfaces, flat ones among them, were below the exact length. Without weights it is mostly the length itself. With weights between e^-1 and e it is 1.1 times the length at the median box, and about 10 times or more in one box of ten, those that take in a whole patch; with weights from 1/8 to 8 a whole patch often has 40 times. |
 | Into the caller's memory, no heap | Yes, and no global: one record serves any number of threads. |
 | Flat arrays, knots either way | Each knot as often as it counts. Point (i, j) is number i * n_v + j, as in a STEP file. |
 | Any degree that files have | Up to 31. Open CASCADE stops at 25. Above 31: refused. |
 | The side at a knot with a kink | Said by the caller, for each direction. At both ends there is one answer. |
 | The same bits everywhere | One digest over 4,000 random surfaces on x86_64, on aarch64 under qemu and on Windows under Wine. |
-| Refused, not guessed | Knots that go back or span nothing, wrong counts, a weight of 0 or below, NaN and infinity: when the record is made. |
+| Refused, not guessed | Knots that go back or span nothing, wrong counts, a weight of 0 or below, NaN and infinity: when the record is made. Also, as out of range, weights more than 2^400 apart and magnitudes from 2^1021 on. |
 
 One bicubic place takes about 1.1 µs, on a cylinder 0.65 µs, and a bound 5 µs, with weights 10 µs.
 [measured: scratch acc.py and bnd.py against Python fractions, dig.cyr, spd.cyr on a Ryzen 7 5800H, 2027-01-01]

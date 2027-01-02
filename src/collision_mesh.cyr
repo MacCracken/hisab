@@ -3407,7 +3407,7 @@ public fn detect_islands(contacts, n_contacts, n_bodies) {
 # THE METHOD. Points go in one at a time: the triangle is cut, and the edges around the new point are turned until
 # each is Delaunay (Lawson 1977, Software for C1 surface interpolation). cdt_build first puts the points in an order
 # in which neighbours follow one another, in rounds that double in number (Amenta, Choi and Rote 2003, Incremental
-# constructions con BRIO), so that no input is a slow one. An edge is made by turning those that cross it out of its
+# constructions con BRIO), whatever the set looks like. An edge is made by turning those that cross it out of its
 # way (Sloan 1993, A fast algorithm for generating constrained Delaunay triangulations, doi
 # 10.1016/0045-7949(93)90239-A), and then the edges around it are turned until they are Delaunay again. Sloan takes
 # the crossing edges from a queue and puts one that can't be turned back at its end; _cdt_clear takes them in an
@@ -3995,64 +3995,26 @@ fn _cdt_hilbert(x, y) {
     return d;
 }
 
-# Internal: an order for the n points in which to put them in, at work[0 .. n - 1]. Rounds first: about half of all
-# points, chosen by a hash of their number, are in the last, half of the others in the one before, and so on; and in
-# each round along Hilbert's curve, so the next place is near the last. Whole numbers decide it, the same
-# everywhere. By a radix sort: three arrays of n words in `work`, which has 6 n and more.
-fn _cdt_order(m: *CdtMesh, n) {
-    var xy: *f64 = m.xy;
-    var x0: f64 = xy[0];
-    var x1: f64 = x0;
-    var y0: f64 = xy[1];
-    var y1: f64 = y0;
-    for (var i = 1; i < n; i = i + 1) {
-        var x: f64 = xy[2 * i];
-        var y: f64 = xy[2 * i + 1];
-        if (x < x0) { x0 = x; }
-        if (x1 < x) { x1 = x; }
-        if (y < y0) { y0 = y; }
-        if (y1 < y) { y1 = y; }
-    }
-    # Halves, so that the width of the widest set is finite. Both axes by the wider one.
-    var w: f64 = x1 * 0.5 - x0 * 0.5;
-    var h: f64 = y1 * 0.5 - y0 * 0.5;
-    if (w < h) { w = h; }
-    var key: *i64 = m.work + 2 * n;
-    var from: *i64 = m.work;
-    var into: *i64 = m.work + n;
-    for (var i = 0; i < n; i = i + 1) {
-        var gx = 0;
-        var gy = 0;
-        if (w > 0.0) {
-            gx = f64_to((xy[2 * i] * 0.5 - x0 * 0.5) / w * 65535.0);
-            gy = f64_to((xy[2 * i + 1] * 0.5 - y0 * 0.5) / w * 65535.0);
-        }
-        var z = (i + 1) * 0x9E3779B97F4A7C15;       # the golden ratio's digits: an odd number without a pattern
-        z = z ^ (z >> 29);
-        var round = 31;
-        while (round > 0 && (z & 1) == 1) {
-            z = z >> 1;
-            round = round - 1;
-        }
-        key[i] = (round << 32) | _cdt_hilbert(gx, gy);
-        from[i] = i;
-    }
-    var count: i64[1024];
-    for (var pass = 0; pass < 4; pass = pass + 1) {
-        for (var i = 0; i < 1024; i = i + 1) { count[i] = 0; }
+# Internal: sorts the n numbers in `from` by key[number], all of whose bits above the 11 * passes lowest are 0 or don't
+# count; `passes` is even, and then the result is in `from` again. By 11 bits at a time, from the lowest on, each time
+# keeping the order of equal ones: no comparison, so the time is the same for any keys. `into` is n words of room.
+fn _cdt_sort(key: *i64, from: *i64, into: *i64, n, passes) {
+    var count: i64[2048];
+    for (var pass = 0; pass < passes; pass = pass + 1) {
+        for (var i = 0; i < 2048; i = i + 1) { count[i] = 0; }
         for (var i = 0; i < n; i = i + 1) {
-            var k = (key[i] >> (10 * pass)) & 1023;
+            var k = (key[i] >> (11 * pass)) & 2047;
             count[k] = count[k] + 1;
         }
         var sum = 0;
-        for (var i = 0; i < 1024; i = i + 1) {
+        for (var i = 0; i < 2048; i = i + 1) {
             var many = count[i];
             count[i] = sum;
             sum = sum + many;
         }
         for (var i = 0; i < n; i = i + 1) {
             var v = from[i];
-            var k = (key[v] >> (10 * pass)) & 1023;
+            var k = (key[v] >> (11 * pass)) & 2047;
             into[count[k]] = v;
             count[k] = count[k] + 1;
         }
@@ -4061,6 +4023,54 @@ fn _cdt_order(m: *CdtMesh, n) {
         into = swap;
     }
     return 0;
+}
+
+# Internal: into rank[v], for each of the n points, how many points have a smaller coordinate along `axis`, in parts
+# of 2^16 of n. Uses the n words at key, from and into.
+fn _cdt_rank(xy: *f64, axis, rank: *i64, key: *i64, from: *i64, into: *i64, n) {
+    for (var i = 0; i < n; i = i + 1) {
+        # A number whose order as a whole number without a sign is that of the f64.
+        var b = load64(xy + 2 * i + axis);
+        if (b < 0) { b = b ^ (0 - 1); } else { b = b ^ (1 << 63); }
+        key[i] = b;
+        from[i] = i;
+    }
+    _cdt_sort(key, from, into, n, 6);
+    var less = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        if (i > 0 && xy[2 * from[i] + axis] != xy[2 * from[i - 1] + axis]) { less = i; }
+        rank[from[i]] = (less << 16) / n;
+    }
+    return 0;
+}
+
+# Internal: an order for the n points in which to put them in, at work[0 .. n - 1]. Rounds first: about half of all
+# points, chosen by a hash of their number, are in the last, half of the others in the one before, and so on; and in
+# each round along Hilbert's curve, so the next place is near the last. The curve runs through the points' ranks
+# along x and y and not through their places: a cluster that is small beside the whole set, or a line with one point
+# far from it, is as finely divided as an even set, and places with the same x or the same y stay side by side.
+# Whole numbers and comparisons decide it, the same everywhere. Five arrays of n words in `work`, which has 6 n and
+# more.
+fn _cdt_order(m: *CdtMesh, n) {
+    var from: *i64 = m.work;
+    var into: *i64 = m.work + n;
+    var key: *i64 = m.work + 2 * n;
+    var rx: *i64 = m.work + 3 * n;
+    var ry: *i64 = m.work + 4 * n;
+    _cdt_rank(m.xy, 0, rx, key, from, into, n);
+    _cdt_rank(m.xy, 1, ry, key, from, into, n);
+    for (var i = 0; i < n; i = i + 1) {
+        var z = (i + 1) * 0x9E3779B97F4A7C15;       # the golden ratio's digits: an odd number without a pattern
+        z = z ^ (z >> 29);
+        var round = 31;
+        while (round > 0 && (z & 1) == 1) {
+            z = z >> 1;
+            round = round - 1;
+        }
+        key[i] = (round << 32) | _cdt_hilbert(rx[i], ry[i]);
+        from[i] = i;
+    }
+    return _cdt_sort(key, from, into, n, 4);
 }
 
 # Internal: puts the n points, whose places are in xy, in. 0, or HSB_ERR_DEGENERATE when all of them lie on one line.
@@ -4160,11 +4170,30 @@ public fn cdt_build(m: *CdtMesh, mem, most, xy, n, edges, n_edges) {
     return Ok(0);
 }
 
+# Internal: 1 when point a has fewer triangles around it than b has. Both are gone round together, so it takes as
+# many steps as the lesser has. An edge is looked for from that end: from a hub with a thousand spokes each of them
+# is found at its rim. (Over all edges of a plane graph the lesser of the two ends' degrees adds up to at most six
+# for each edge: Chiba and Nishizeki 1985, Arboricity and subgraph listing algorithms.)
+fn _cdt_fewer(m: *CdtMesh, a, b) {
+    var c = _cdt_left(m, m.at[a]);
+    var d = _cdt_left(m, m.at[b]);
+    while (c != m.at[a] && d != m.at[b]) {
+        c = _cdt_left(m, c);
+        d = _cdt_left(m, d);
+    }
+    return c == m.at[a] && d != m.at[b];
+}
+
 # Internal: keeps the edge from a to b, or returns HSB_ERR_INVALID_INPUT with nothing changed when a kept one
 # crosses it.
 fn _cdt_edge(m: *CdtMesh, a, b, border) {
     a = _cdt_point(m, a);
     b = _cdt_point(m, b);
+    if (_cdt_fewer(m, b, a) == 1) {
+        var z = a;
+        a = b;
+        b = z;
+    }
     if (_cdt_free(m, a, b) == 0) { return HSB_ERR_INVALID_INPUT; }
     return _cdt_keep(m, a, b, border);
 }

@@ -47066,7 +47066,7 @@ public fn detect_islands(contacts, n_contacts, n_bodies) {
 # THE METHOD. Points go in one at a time: the triangle is cut, and the edges around the new point are turned until
 # each is Delaunay (Lawson 1977, Software for C1 surface interpolation). cdt_build first puts the points in an order
 # in which neighbours follow one another, in rounds that double in number (Amenta, Choi and Rote 2003, Incremental
-# constructions con BRIO), so that no input is a slow one. An edge is made by turning those that cross it out of its
+# constructions con BRIO), whatever the set looks like. An edge is made by turning those that cross it out of its
 # way (Sloan 1993, A fast algorithm for generating constrained Delaunay triangulations, doi
 # 10.1016/0045-7949(93)90239-A), and then the edges around it are turned until they are Delaunay again. Sloan takes
 # the crossing edges from a queue and puts one that can't be turned back at its end; _cdt_clear takes them in an
@@ -47654,64 +47654,26 @@ fn _cdt_hilbert(x, y) {
     return d;
 }
 
-# Internal: an order for the n points in which to put them in, at work[0 .. n - 1]. Rounds first: about half of all
-# points, chosen by a hash of their number, are in the last, half of the others in the one before, and so on; and in
-# each round along Hilbert's curve, so the next place is near the last. Whole numbers decide it, the same
-# everywhere. By a radix sort: three arrays of n words in `work`, which has 6 n and more.
-fn _cdt_order(m: *CdtMesh, n) {
-    var xy: *f64 = m.xy;
-    var x0: f64 = xy[0];
-    var x1: f64 = x0;
-    var y0: f64 = xy[1];
-    var y1: f64 = y0;
-    for (var i = 1; i < n; i = i + 1) {
-        var x: f64 = xy[2 * i];
-        var y: f64 = xy[2 * i + 1];
-        if (x < x0) { x0 = x; }
-        if (x1 < x) { x1 = x; }
-        if (y < y0) { y0 = y; }
-        if (y1 < y) { y1 = y; }
-    }
-    # Halves, so that the width of the widest set is finite. Both axes by the wider one.
-    var w: f64 = x1 * 0.5 - x0 * 0.5;
-    var h: f64 = y1 * 0.5 - y0 * 0.5;
-    if (w < h) { w = h; }
-    var key: *i64 = m.work + 2 * n;
-    var from: *i64 = m.work;
-    var into: *i64 = m.work + n;
-    for (var i = 0; i < n; i = i + 1) {
-        var gx = 0;
-        var gy = 0;
-        if (w > 0.0) {
-            gx = f64_to((xy[2 * i] * 0.5 - x0 * 0.5) / w * 65535.0);
-            gy = f64_to((xy[2 * i + 1] * 0.5 - y0 * 0.5) / w * 65535.0);
-        }
-        var z = (i + 1) * 0x9E3779B97F4A7C15;       # the golden ratio's digits: an odd number without a pattern
-        z = z ^ (z >> 29);
-        var round = 31;
-        while (round > 0 && (z & 1) == 1) {
-            z = z >> 1;
-            round = round - 1;
-        }
-        key[i] = (round << 32) | _cdt_hilbert(gx, gy);
-        from[i] = i;
-    }
-    var count: i64[1024];
-    for (var pass = 0; pass < 4; pass = pass + 1) {
-        for (var i = 0; i < 1024; i = i + 1) { count[i] = 0; }
+# Internal: sorts the n numbers in `from` by key[number], all of whose bits above the 11 * passes lowest are 0 or don't
+# count; `passes` is even, and then the result is in `from` again. By 11 bits at a time, from the lowest on, each time
+# keeping the order of equal ones: no comparison, so the time is the same for any keys. `into` is n words of room.
+fn _cdt_sort(key: *i64, from: *i64, into: *i64, n, passes) {
+    var count: i64[2048];
+    for (var pass = 0; pass < passes; pass = pass + 1) {
+        for (var i = 0; i < 2048; i = i + 1) { count[i] = 0; }
         for (var i = 0; i < n; i = i + 1) {
-            var k = (key[i] >> (10 * pass)) & 1023;
+            var k = (key[i] >> (11 * pass)) & 2047;
             count[k] = count[k] + 1;
         }
         var sum = 0;
-        for (var i = 0; i < 1024; i = i + 1) {
+        for (var i = 0; i < 2048; i = i + 1) {
             var many = count[i];
             count[i] = sum;
             sum = sum + many;
         }
         for (var i = 0; i < n; i = i + 1) {
             var v = from[i];
-            var k = (key[v] >> (10 * pass)) & 1023;
+            var k = (key[v] >> (11 * pass)) & 2047;
             into[count[k]] = v;
             count[k] = count[k] + 1;
         }
@@ -47720,6 +47682,54 @@ fn _cdt_order(m: *CdtMesh, n) {
         into = swap;
     }
     return 0;
+}
+
+# Internal: into rank[v], for each of the n points, how many points have a smaller coordinate along `axis`, in parts
+# of 2^16 of n. Uses the n words at key, from and into.
+fn _cdt_rank(xy: *f64, axis, rank: *i64, key: *i64, from: *i64, into: *i64, n) {
+    for (var i = 0; i < n; i = i + 1) {
+        # A number whose order as a whole number without a sign is that of the f64.
+        var b = load64(xy + 2 * i + axis);
+        if (b < 0) { b = b ^ (0 - 1); } else { b = b ^ (1 << 63); }
+        key[i] = b;
+        from[i] = i;
+    }
+    _cdt_sort(key, from, into, n, 6);
+    var less = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        if (i > 0 && xy[2 * from[i] + axis] != xy[2 * from[i - 1] + axis]) { less = i; }
+        rank[from[i]] = (less << 16) / n;
+    }
+    return 0;
+}
+
+# Internal: an order for the n points in which to put them in, at work[0 .. n - 1]. Rounds first: about half of all
+# points, chosen by a hash of their number, are in the last, half of the others in the one before, and so on; and in
+# each round along Hilbert's curve, so the next place is near the last. The curve runs through the points' ranks
+# along x and y and not through their places: a cluster that is small beside the whole set, or a line with one point
+# far from it, is as finely divided as an even set, and places with the same x or the same y stay side by side.
+# Whole numbers and comparisons decide it, the same everywhere. Five arrays of n words in `work`, which has 6 n and
+# more.
+fn _cdt_order(m: *CdtMesh, n) {
+    var from: *i64 = m.work;
+    var into: *i64 = m.work + n;
+    var key: *i64 = m.work + 2 * n;
+    var rx: *i64 = m.work + 3 * n;
+    var ry: *i64 = m.work + 4 * n;
+    _cdt_rank(m.xy, 0, rx, key, from, into, n);
+    _cdt_rank(m.xy, 1, ry, key, from, into, n);
+    for (var i = 0; i < n; i = i + 1) {
+        var z = (i + 1) * 0x9E3779B97F4A7C15;       # the golden ratio's digits: an odd number without a pattern
+        z = z ^ (z >> 29);
+        var round = 31;
+        while (round > 0 && (z & 1) == 1) {
+            z = z >> 1;
+            round = round - 1;
+        }
+        key[i] = (round << 32) | _cdt_hilbert(rx[i], ry[i]);
+        from[i] = i;
+    }
+    return _cdt_sort(key, from, into, n, 4);
 }
 
 # Internal: puts the n points, whose places are in xy, in. 0, or HSB_ERR_DEGENERATE when all of them lie on one line.
@@ -47819,11 +47829,30 @@ public fn cdt_build(m: *CdtMesh, mem, most, xy, n, edges, n_edges) {
     return Ok(0);
 }
 
+# Internal: 1 when point a has fewer triangles around it than b has. Both are gone round together, so it takes as
+# many steps as the lesser has. An edge is looked for from that end: from a hub with a thousand spokes each of them
+# is found at its rim. (Over all edges of a plane graph the lesser of the two ends' degrees adds up to at most six
+# for each edge: Chiba and Nishizeki 1985, Arboricity and subgraph listing algorithms.)
+fn _cdt_fewer(m: *CdtMesh, a, b) {
+    var c = _cdt_left(m, m.at[a]);
+    var d = _cdt_left(m, m.at[b]);
+    while (c != m.at[a] && d != m.at[b]) {
+        c = _cdt_left(m, c);
+        d = _cdt_left(m, d);
+    }
+    return c == m.at[a] && d != m.at[b];
+}
+
 # Internal: keeps the edge from a to b, or returns HSB_ERR_INVALID_INPUT with nothing changed when a kept one
 # crosses it.
 fn _cdt_edge(m: *CdtMesh, a, b, border) {
     a = _cdt_point(m, a);
     b = _cdt_point(m, b);
+    if (_cdt_fewer(m, b, a) == 1) {
+        var z = a;
+        a = b;
+        b = z;
+    }
     if (_cdt_free(m, a, b) == 0) { return HSB_ERR_INVALID_INPUT; }
     return _cdt_keep(m, a, b, border);
 }
@@ -87989,6 +88018,9 @@ enum _BsConst {
     # Coordinates and knots stay below this, so that no difference of two, and no sum of three, overflows.
     _BS_BIG = 0x7FC0_0000_0000_0000;        # 2^1021
     _BS_UP40 = 0x3FF0_0000_0000_1000;       # 1 + 2^-40
+    # No weight is 2^401 times another. Two of them divide a second derivative's terms, so these stay below 2^850 when
+    # the greatest weight and the greatest coordinate are near 1, and no weight is lost beside another.
+    _BS_WEIGHTS_APART = 400;
 }
 
 # ================================================================
@@ -88035,11 +88067,16 @@ fn _bs_check_points(ctrl, weights: *f64, n) {
         if (_bs_within(m, 0 - 200, 200) == 0) { plain = 0; }
     }
     if (weights == 0) { return plain; }
+    var least = _BS_EXP;
+    var most = 0;
     for (var j = 0; j < n; j = j + 1) {
         var w = load64(weights + j);
         if (w <= 0 || w >= _BS_EXP) { return HSB_ERR_INVALID_INPUT; }       # 0, below 0, infinite or NaN, by the bits
         if (_bs_within(w, 0 - 100, 100) == 0) { plain = 0; }
+        if (w < least) { least = w; }
+        if (w > most) { most = w; }
     }
+    if (_bs_ilogb(most) - _bs_ilogb(least) > _BS_WEIGHTS_APART) { return HSB_ERR_OUT_OF_RANGE; }
     return plain;
 }
 
@@ -88053,7 +88090,7 @@ fn _bs_check_points(ctrl, weights: *f64, n) {
 # Returns Ok(0). After an Err the record is all 0, and the other functions refuse it:
 #   HSB_ERR_INVALID_INPUT: a degree or a count that doesn't fit the others, knots that go back or span nothing, a
 #     weight of 0 or below, a number that isn't one, or a missing array
-#   HSB_ERR_OUT_OF_RANGE: a knot or a coordinate of 2^1021 or more
+#   HSB_ERR_OUT_OF_RANGE: a knot or a coordinate of 2^1021 or more, or two weights more than 2^400 apart
 # [measured: tests/modules_e.tcyr, group "bspline: what a record refuses"]
 #must_use
 public fn bspline_curve_init(c: *BsplineCurve, degree, ctrl, weights, n_points, knots, n_knots) {
@@ -88366,7 +88403,8 @@ fn _bs_place(s: *BsplineSurface, ku, kv, hu: f64, hv: f64, bu: *f64, bv: *f64, o
     }
     if (sh == 0) {
         for (var c = 0; c < 3; c = c + 1) {
-            out[c] = o[c] + d[c];
+            out[c] = o[c];
+            if (d[c] != 0.0) { out[c] = o[c] + d[c]; }          # -0 + 0 would be 0
             out[3 + c] = d[3 + c] / hu;
             out[6 + c] = d[6 + c] / hv;
             out[9 + c] = d[9 + c] / (hu * hu);
@@ -88377,7 +88415,8 @@ fn _bs_place(s: *BsplineSurface, ku, kv, hu: f64, hv: f64, bu: *f64, bv: *f64, o
     }
     for (var c = 0; c < 3; c = c + 1) {
         var e = 0 - shifts[c];
-        d[c] = o[c] + _bs_ldexp(d[c], e);
+        d[c] = _bs_ldexp(d[c], e);
+        if (d[c] != 0.0) { d[c] = o[c] + d[c]; } else { d[c] = o[c]; }
         d[3 + c] = _bs_per_width(d[3 + c], e, hu, hv, 1, 0);
         d[6 + c] = _bs_per_width(d[6 + c], e, hu, hv, 0, 1);
         d[9 + c] = _bs_per_width(d[9 + c], e, hu, hv, 2, 0);
@@ -88403,10 +88442,9 @@ fn _bs_check_place(knots: *f64, p, n, t: f64, side) {
 #   side: at a knot where a derivative jumps, which one: BSPLINE_AFTER as seen from greater t, BSPLINE_BEFORE from
 #     smaller. At either end of the range there is one only, and it is given whatever side says.
 #   out: 9 f64: x, y and z of the place, of the first derivative and of the second.
-# The place is a clamped end's control point bit for bit, and elsewhere right to a few units of 2^-53 of how far
-# apart the degree + 1 control points are that count there. The n-th derivative is right to that times (2 degree /
-# the span's width)^n, and to more of it where weights lie far apart. Weights more than 2^400 apart within one span
-# can lose the lesser ones' part.
+# The place is a clamped end's control point bit for bit. Elsewhere it is rounded once, and before that right to a
+# few units of 2^-53 of how far apart the degree + 1 control points are that count there. The n-th derivative is
+# right to that times (2 degree / the span's width)^n, and to more of it where weights lie far apart.
 # Returns Ok(0). After an Err out is untouched:
 #   HSB_ERR_OUT_OF_RANGE: t is outside of the range, or a derivative passes the greatest f64
 #   HSB_ERR_INVALID_INPUT: t is NaN, side is neither, or c is no record
@@ -88824,10 +88862,10 @@ fn _bs_stretch(knots: *f64, k, t0: f64, t1: f64, w: *f64) {
     var b: f64 = hi;
     if (t1 < hi) { b = t1; }
     var least: f64 = (hi - lo) * 0.00390625;
-    if (b - a < least) {
+    if (b - a < least || b <= a) {
         a = _bs_max(lo, b - least);
         if (a == lo) { b = _bs_max(b, lo + least); }
-        if (b - a < least * 0.5) {              # a span of a few f64 only
+        if (b - a < least * 0.5 || b <= a) {    # a span of a few f64 only
             a = lo;
             b = hi;
         }
@@ -88844,7 +88882,7 @@ fn _bs_kinks(knots: *f64, p, n, t0: f64, t1: f64) {
     while (i < n) {
         var t: f64 = knots[i];
         var many = 1;
-        while (knots[i + many] == t) { many = many + 1; }
+        while (i + many <= n + p && knots[i + many] == t) { many = many + 1; }
         if (many >= p && t0 < t && t < t1) { found = found + 1; }
         i = i + many;
     }
@@ -88893,9 +88931,12 @@ fn _bs_check_range(knots: *f64, p, n, t0: f64, t1: f64) {
 # An upper bound for the length of a curve's second derivative anywhere from t0 to t1, one f64 at out. A straight
 # piece from C(a) to C(b), a and b in the range, is nowhere farther from the curve between them than (b - a)^2 / 8
 # of it.
-# It is never too small, rounding included. It can be too large: for a curve with weights by a factor of 2 to 20 or
-# so where t0 to t1 is a whole span, and by less and less as the range shrinks (the section above says why). Without
-# weights it is the longest coefficient, mostly within a few hundredths. t0 = t1 gives the bound close to one place.
+# It is never too small, rounding included. Where t0 or t1 is a knot, the derivative on the side that is inside of
+# the range counts, and where t0 = t1 both sides do.
+# It can be too large. Without weights it is the longest coefficient, mostly within a few hundredths. With weights, and
+# a whole span from t0 to t1, it is twice the length or more, the more the farther the weights lie apart: with weights
+# from 1/8 to 8, 40 times is common and 260 times has been met. That falls off as the range shrinks (the section above
+# says why), where no range counts as less than 1/256 of its span.
 # Returns Ok(k), k the number of knots strictly inside of the range that are repeated `degree` times or more. There
 # the curve may have a corner, which no second derivative shows: cut the range at those knots, unless the curve is
 # known to be smooth.
@@ -88903,6 +88944,7 @@ fn _bs_check_range(knots: *f64, p, n, t0: f64, t1: f64) {
 #   HSB_ERR_INVALID_INPUT: t1 is below t0, one of them is NaN, or c is no record
 #   HSB_ERR_OUT_OF_RANGE: the range leaves the knots', or the bound passes the greatest f64
 # [measured: tests/modules_e.tcyr, group "bspline: the bound on the second derivatives"]
+# [measured: scratch tight2.py, 30 curves of degree 2, 2027-01-01]
 #must_use
 public fn bspline_curve_second_bound(c: *BsplineCurve, t0: f64, t1: f64, out) {
     if (c == 0 || out == 0) { return Err(HSB_ERR_INVALID_INPUT); }

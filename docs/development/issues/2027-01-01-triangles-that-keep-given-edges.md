@@ -54,6 +54,7 @@ Each returns a `Result`, and after an Err of any but `cdt_build` nothing has cha
 | Flat arrays, no globals, memory that can be given back | All of it is in the caller's block, 232 bytes a point: `m.xy`, `m.corner`, `m.across`, `m.kept`, `m.inside`, `m.at`. `cdt_grow` moves it to a larger one. |
 | The same triangles on every target | One digest over 400 sets with edges and further points on x86_64, on aarch64 under qemu and on Windows under Wine. |
 | Tens of thousands of points in some 0.1 s | 32,000 points in 56 ms. nomi's case, a border of 400, two round holes of 200 and a lattice, 63,550 triangles: 57 ms. |
+| (found in review) | No set of points and no fan of edges is a slow one by its shape: 20,000 points on a line with one point far from it, and 20,000 edges from one point, take 0.2 s each on a busy machine. |
 | An end that is proven | Yes: the comment above `_cdt_clear` says why. 8,000 edges in the way of one, between two arcs, the worst shape found: 0.11 s. |
 
 `orient3d_sign` is +1 when d is on the side of the plane from which a, b, c go round counter-clockwise, the side that

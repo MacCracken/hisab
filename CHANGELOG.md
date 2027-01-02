@@ -9,7 +9,7 @@ Additive: no public name changes its meaning and no output bit moves. No toolcha
   exact faces of its solids ([request](docs/development/issues/2027-01-01-curved-surfaces-and-directions-of-a-curve.md)). The caller
   keeps flat arrays of f64 and a record of them; nothing takes heap, nothing is global, and the bits are the same on every target.
   - `bspline_curve_init`, `bspline_surface_init`: check everything once, each number in the arrays, and fill the record
-    (`BsplineCurve`, `BsplineSurface`). Any degree up to 31, any number of points and knots.
+    (`BsplineCurve`, `BsplineSurface`). Any degree up to 31, any number of points and knots, weights up to 2^400 apart.
   - `bspline_curve_derivs(c, t, side, out)`, `bspline_surface_derivs(s, u, v, side_u, side_v, out)`: the place with its first and
     second derivatives, 9 and 18 numbers. `side` says from which side of a knot (`BSPLINE_AFTER`, `BSPLINE_BEFORE`).
   - `bspline_curve_second_bound(c, t0, t1, out)`, `bspline_surface_second_bound(s, u0, u1, v0, v1, out)`: upper bounds for the lengths of

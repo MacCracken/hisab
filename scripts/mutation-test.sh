@@ -102,7 +102,7 @@ trap cleanup EXIT
 cat > "$WORK/mut.py" <<'PYEOF'
 import argparse, json, math, os, queue, random, re, shutil, subprocess, sys, threading, time
 
-SUITES = ['foundation', 'edge_cases', 'hisab', 'abuse', 'modules', 'modules_c', 'modules_b']   # cheapest first
+SUITES = ['modules_e', 'foundation', 'edge_cases', 'hisab', 'abuse', 'modules', 'modules_c', 'modules_b', 'modules_d']   # cheapest first
 SUMMARY = re.compile(r'^(\d+) passed, (\d+) failed', re.M)
 
 # ---- the comment / string blanker (same rules as check-public-surface.sh's scan.py)

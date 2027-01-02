@@ -1,0 +1,1286 @@
+# modules_e.tcyr — per-module coverage, fifth part: B-spline curves and surfaces (src/bspline.cyr), the
+# triangulation that keeps given edges and orient3d_sign (src/collision_mesh.cyr).
+#
+# Every expected value is a formula's, evaluated here beside the call, or an exact rational's (Python Fractions),
+# never a run of the code under test. Tolerances are in units of 2^-53 of the answer's size.
+
+include "src/f64_util.cyr"
+include "src/error.cyr"
+include "src/heap.cyr"
+include "src/vec2.cyr"
+include "src/collision_core.cyr"
+include "src/collision_mesh.cyr"
+include "src/bspline.cyr"
+
+# How far got is from want, in units of 2^-53 of `size`, rounded up; a million for a NaN or anything worse.
+fn _me_off(got: f64, want: f64, size: f64) {
+    var d: f64 = f64_abs(got - want);
+    var u: f64 = f64_div(d, f64_mul(size, 0x3CA0000000000000));       # 2^-53
+    if (u <= 1000000.0) { return f64_to(f64_ceil(u)); }
+    return 1000000;
+}
+# The tag and the value of a Result as one number: k for Ok(k), the code for an Err, and a million for one that is
+# neither: an Ok below 0, or an Err of 0 and more.
+fn _me_code(t, v) {
+    if (is_err_result(t) == (v < 0)) { return v; }
+    return 1000000;
+}
+
+# ================================================================
+# bspline
+# ================================================================
+var _eb_out: f64[18];
+var _eb_o2: f64[18];
+# A quarter of a circle whose coordinates are quotients of polynomials with whole coefficients: ((1 - t^2) / (1 +
+# t^2), 2 t / (1 + t^2)) is the quadratic with the points (1, 0), (1, 1), (0, 1) and weights 1, 1, 2.
+fn _eb_cx(t: f64, n): f64 {
+    var d: f64 = 1.0 + t * t;
+    if (n == 0) { return (1.0 - t * t) / d; }
+    if (n == 1) { return -4.0 * t / (d * d); }
+    return 4.0 * (3.0 * t * t - 1.0) / (d * d * d);
+}
+fn _eb_sx(t: f64, n): f64 {
+    var d: f64 = 1.0 + t * t;
+    if (n == 0) { return 2.0 * t / d; }
+    if (n == 1) { return 2.0 * (1.0 - t * t) / (d * d); }
+    return 4.0 * t * (t * t - 3.0) / (d * d * d);
+}
+fn _eb_set(p: *f64, a: f64, b: f64, c: f64) {
+    p[0] = a;
+    p[1] = b;
+    p[2] = c;
+    return 0;
+}
+# Knots 0 (p + 1 times), 1 (p + 1 times).
+fn _eb_ends(k: *f64, p) {
+    for (var i = 0; i <= p; i = i + 1) {
+        k[i] = 0.0;
+        k[i + p + 1] = 1.0;
+    }
+    return 0;
+}
+# 1 when the n words at out still hold the mark that _eb_mark wrote.
+fn _eb_mark() {
+    for (var i = 0; i < 18; i = i + 1) { store64(&_eb_out + i * 8, 0x1234567 + i); }
+    return 0;
+}
+fn _eb_kept() {
+    for (var i = 0; i < 18; i = i + 1) { if (load64(&_eb_out + i * 8) != 0x1234567 + i) { return 0; } }
+    return 1;
+}
+# The Err a call gave, or 1 when it gave none, or 2 when it wrote to out as well.
+fn _eb_refused(t, v) {
+    if (is_err_result(t) == 0) { return 1; }
+    if (_eb_kept() == 0) { return 2; }
+    return v;
+}
+
+# ----------------------------------------------------------------
+test_group("bspline: curves by formula");
+# ----------------------------------------------------------------
+var _eb_arc: f64[9];
+_eb_set(&_eb_arc, 1.0, 0.0, 5.0);
+_eb_set(&_eb_arc + 24, 1.0, 1.0, 5.0);
+_eb_set(&_eb_arc + 48, 0.0, 1.0, 5.0);
+var _eb_arcw: f64[3];
+_eb_set(&_eb_arcw, 1.0, 1.0, 2.0);
+var _eb_k2: f64[6];
+_eb_ends(&_eb_k2, 2);
+fn _eb_arc_worst() {
+    var c: BsplineCurve;
+    var t, e = bspline_curve_init(&c, 2, &_eb_arc, &_eb_arcw, 3, &_eb_k2, 6);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var worst = 0;
+    for (var i = 0; i <= 1000; i = i + 1) {
+        var x: f64 = f64_from(i) * 0.001;
+        var t2, e2 = bspline_curve_derivs(&c, x, i % 2, &_eb_out);
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        for (var n = 0; n < 3; n = n + 1) {
+            var a = _me_off(_eb_out[3 * n], _eb_cx(x, n), 1.0);
+            var b = _me_off(_eb_out[3 * n + 1], _eb_sx(x, n), 1.0);
+            if (a > worst) { worst = a; }
+            if (b > worst) { worst = b; }
+            var z: f64 = 0.0;
+            if (n == 0) { z = 5.0; }
+            if (_eb_out[3 * n + 2] != z) { return 0 - 2; }
+        }
+    }
+    return worst;
+}
+var _eb_w1 = _eb_arc_worst();
+assert_eq(_eb_w1 >= 0 && _eb_w1 <= 32, 1,
+  "a quarter circle with weights: the place and both derivatives at 1001 places are the formula's, within 32 units");
+
+var _eb_c: i64[6];          # a BsplineCurve: the records are plain words
+fn _eb_curve(degree, ctrl, weights, n, knots) {
+    var t, e = bspline_curve_init(&_eb_c, degree, ctrl, weights, n, knots, n + degree + 1);
+    return _me_code(t, e);
+}
+fn _eb_at(t: f64, side) {
+    var r, e = bspline_curve_derivs(&_eb_c, t, side, &_eb_out);
+    return _me_code(r, e);
+}
+assert_eq(_eb_curve(2, &_eb_arc, &_eb_arcw, 3, &_eb_k2), 0, "the quarter circle's record");
+_eb_at(0.0, BSPLINE_BEFORE);
+assert_eq(_eb_out[0] == 1.0 && _eb_out[1] == 0.0 && _eb_out[2] == 5.0, 1,
+  "at the start it is the first point, bit for bit");
+assert_eq(_eb_out[3] == 0.0 && _eb_out[4] == 2.0 && _eb_out[6] == -4.0 && _eb_out[7] == 0.0, 1,
+  "... and goes (0, 2), bending (-4, 0), though asked for the side before it");
+_eb_at(1.0, BSPLINE_AFTER);
+assert_eq(_eb_out[0] == 0.0 && _eb_out[1] == 1.0 && _eb_out[2] == 5.0, 1,
+  "at the end it is the last point, bit for bit");
+assert_eq(_eb_out[3] == -1.0 && _eb_out[4] == 0.0 && _eb_out[6] == 1.0 && _eb_out[7] == -1.0, 1,
+  "... and goes (-1, 0), bending (1, -1), though asked for the side after it");
+
+# A polynomial is a B-spline over any knots: its control points are its polar form at p knots in a row. Of
+# t^3 - 2 t^2 + 3 t - 1, t^2 and t, over knots with a double one and ends that are not repeated.
+var _eb_pk: f64[11];
+var _eb_pp: f64[21];
+fn _eb_cubic_setup() {
+    var k: *f64 = &_eb_pk;
+    k[0] = -1.5;
+    k[1] = -0.75;
+    k[2] = -0.25;
+    k[3] = 0.0;
+    k[4] = 0.5;
+    k[5] = 1.25;
+    k[6] = 1.25;
+    k[7] = 2.0;
+    k[8] = 2.5;
+    k[9] = 3.5;
+    k[10] = 4.0;
+    for (var i = 0; i < 7; i = i + 1) {
+        var a: f64 = k[i + 1];
+        var b: f64 = k[i + 2];
+        var c: f64 = k[i + 3];
+        var s: f64 = a + b + c;
+        var d: f64 = a * b + a * c + b * c;
+        _eb_set(&_eb_pp + i * 24, a * b * c - 2.0 * d / 3.0 + s - 1.0, d / 3.0, s / 3.0);
+    }
+    return 0;
+}
+_eb_cubic_setup();
+fn _eb_cubic_worst() {
+    if (_eb_curve(3, &_eb_pp, 0, 7, &_eb_pk) != 0) { return 0 - 1; }
+    var worst = 0;
+    for (var i = 0; i <= 512; i = i + 1) {
+        var t: f64 = f64_from(i) * 0.00390625;             # to 2, the end, through every knot
+        for (var side = 0; side < 2; side = side + 1) {
+            if (_eb_at(t, side) != 0) { return 0 - 1; }
+            _eb_set(&_eb_o2, ((t - 2.0) * t + 3.0) * t - 1.0, t * t, t);
+            _eb_set(&_eb_o2 + 24, (3.0 * t - 4.0) * t + 3.0, 2.0 * t, 1.0);
+            _eb_set(&_eb_o2 + 48, 6.0 * t - 4.0, 2.0, 0.0);
+            for (var m = 0; m < 9; m = m + 1) {
+                var a = _me_off(_eb_out[m], _eb_o2[m], 8.0);
+                if (a > worst) { worst = a; }
+            }
+        }
+    }
+    return worst;
+}
+var _eb_w2 = _eb_cubic_worst();
+assert_eq(_eb_w2 >= 0 && _eb_w2 <= 16, 1,
+  "a cubic over five spans, one knot double: at 513 places and both sides it has the polynomial's derivatives");
+
+# A line with a corner at 1: two sides, each exact.
+var _eb_lk: f64[5];
+_eb_set(&_eb_lk, 0.0, 0.0, 1.0);
+_eb_lk[3] = 3.0;
+_eb_lk[4] = 3.0;
+var _eb_lp: f64[9];
+_eb_set(&_eb_lp, 0.0, 0.0, 0.0);
+_eb_set(&_eb_lp + 24, 4.0, 0.0, 0.0);
+_eb_set(&_eb_lp + 48, 4.0, 6.0, 0.0);
+assert_eq(_eb_curve(1, &_eb_lp, 0, 3, &_eb_lk), 0, "a line with a corner: its record");
+_eb_at(1.0, BSPLINE_BEFORE);
+assert_eq(_eb_out[0] == 4.0 && _eb_out[3] == 4.0 && _eb_out[4] == 0.0, 1, "before the corner it goes (4, 0)");
+_eb_at(1.0, BSPLINE_AFTER);
+assert_eq(_eb_out[0] == 4.0 && _eb_out[3] == 0.0 && _eb_out[4] == 3.0, 1, "after it (0, 3)");
+assert_eq(_eb_out[6] == 0.0 && _eb_out[7] == 0.0, 1, "... and a line bends nowhere");
+# Ends that are repeated once more than they have to be: the span beside them has no width, and isn't the one.
+var _eb_ek: f64[5];
+fn _eb_long_ends(at_end) {
+    _eb_set(&_eb_ek, 0.0, 0.0, f64_from(at_end));
+    _eb_ek[3] = 1.0;
+    _eb_ek[4] = 1.0;
+    if (_eb_curve(1, &_eb_lp, 0, 3, &_eb_ek) != 0) { return 0; }
+    var ok = 1;
+    for (var side = 0; side < 2; side = side + 1) {
+        for (var end = 0; end < 2; end = end + 1) {
+            if (_eb_at(f64_from(end), side) != 0) { ok = 0; }
+            # knots 0 0 0 1 1 draw the second leg, 0 0 1 1 1 the first
+            var x: f64 = 4.0;
+            var y: f64 = f64_from(6 * end);
+            if (at_end == 1) {
+                x = f64_from(4 * end);
+                y = 0.0;
+            }
+            if (_eb_out[0] != x || _eb_out[1] != y) { ok = 0; }
+        }
+    }
+    return ok;
+}
+assert_eq(_eb_long_ends(0), 1, "degree 1 over 0 0 0 1 1: at 0 and 1, from both sides, the second leg's ends");
+assert_eq(_eb_long_ends(1), 1, "over 0 0 1 1 1: the first leg's");
+# Degree 0: steps.
+assert_eq(_eb_curve(0, &_eb_lp, 0, 3, &_eb_lk + 8), 0, "degree 0 is taken");
+_eb_at(1.0, BSPLINE_BEFORE);
+assert_eq(_eb_out[0] == 0.0 && _eb_out[3] == 0.0, 1, "before a step the first point");
+_eb_at(1.0, BSPLINE_AFTER);
+assert_eq(_eb_out[0] == 4.0 && _eb_out[1] == 0.0 && _eb_out[3] == 0.0, 1, "after it the second");
+
+# ----------------------------------------------------------------
+test_group("bspline: the basis functions");
+# ----------------------------------------------------------------
+# For each degree, over uneven knots: their sum is 1, and the sums of their derivatives 0.
+fn _eb_sums(p) {
+    var k: f64[70];
+    for (var i = 0; i < 70; i = i + 1) { k[i] = f64_from(i * 3 + (i * i) % 7); }
+    var b: f64[96];
+    var bad = 0;
+    for (var s = 0; s < 8; s = s + 1) {
+        var at = 31 + s % 3;
+        var t: f64 = k[at] + (k[at + 1] - k[at]) * (f64_from(s) * 0.125);
+        _bs_basis(&k, at, p, t, &b);
+        for (var n = 0; n < 3; n = n + 1) {
+            var sum: f64 = 0.0;
+            var all: f64 = 0.0;
+            for (var i = 0; i <= p; i = i + 1) {
+                sum = sum + b[i + 32 * n];
+                all = all + f64_abs(b[i + 32 * n]);
+                if (n == 0 && b[i] < 0.0) { bad = bad + 1; }
+            }
+            var want: f64 = 0.0;
+            if (n == 0) { want = 1.0; }
+            if (all > 0.0 && _me_off(sum, want, all) > 4 * p + 2) { bad = bad + 1; }
+            if (p >= n && all == 0.0) { bad = bad + 1; }
+        }
+    }
+    return bad;
+}
+fn _eb_sums_all() {
+    var bad = 0;
+    for (var p = 0; p <= BSPLINE_DEGREE_MAX; p = p + 1) { bad = bad + _eb_sums(p); }
+    return bad;
+}
+assert_eq(_eb_sums_all(), 0, "degrees 0 to 31: none below 0, their sum is 1, and that of each derivative 0");
+
+# ----------------------------------------------------------------
+test_group("bspline: cylinder, ball and ring");
+# ----------------------------------------------------------------
+# A quarter turn of a profile about z: point (i, j) is the arc's point i times the profile's radius, at its height,
+# with both weights multiplied. The profile is a line (the cylinder, radius 2, 3 high) or the same arc, of radius 1
+# about (mid, 0): a ball for mid = 0, a ring for 3. So S = ((mid + X(v)) x(u), (mid + X(v)) y(u), Z(v)).
+var _eb_sp: f64[27];
+var _eb_sw: f64[9];
+var _eb_k1: f64[4];
+_eb_ends(&_eb_k1, 1);
+var _eb_s: i64[9];          # a BsplineSurface
+fn _eb_turned(mid: f64, line) {
+    var q = 2;
+    var kv = &_eb_k2;
+    if (line == 1) {
+        q = 1;
+        kv = &_eb_k1;
+    }
+    for (var i = 0; i < 3; i = i + 1) {
+        for (var j = 0; j <= q; j = j + 1) {
+            var r: f64 = mid + _eb_arc[3 * j];
+            var z: f64 = _eb_arc[3 * j + 1];
+            var w: f64 = _eb_arcw[j];
+            if (line == 1) {
+                r = 2.0;
+                z = f64_from(3 * j);
+                w = 1.0;
+            }
+            var at = i * (q + 1) + j;
+            _eb_set(&_eb_sp + at * 24, r * _eb_arc[3 * i], r * _eb_arc[3 * i + 1], z);
+            _eb_sw[at] = w * _eb_arcw[i];
+        }
+    }
+    var t, e = bspline_surface_init(&_eb_s, 2, q, &_eb_sp, &_eb_sw, 3, q + 1, &_eb_k2, 6, kv, 2 * q + 2);
+    return _me_code(t, e);
+}
+fn _eb_turned_worst(mid: f64, line) {
+    if (_eb_turned(mid, line) != 0) { return 0 - 1; }
+    var worst = 0;
+    for (var a = 0; a <= 40; a = a + 1) {
+        for (var b = 0; b <= 40; b = b + 1) {
+            var u: f64 = f64_from(a) / 40.0;
+            var v: f64 = f64_from(b) / 40.0;
+            var t, e = bspline_surface_derivs(&_eb_s, u, v, a % 2, b % 2, &_eb_out);
+            if (is_err_result(t) == 1) { return 0 - 1; }
+            # the six derivatives: how often by u and by v
+            for (var m = 0; m < 6; m = m + 1) {
+                var nu = (m == 1 || m == 4) + 2 * (m == 3);
+                var nv = (m == 2 || m == 4) + 2 * (m == 5);
+                var r: f64 = 2.0;
+                var z: f64 = 3.0 * v;
+                if (line == 1) {
+                    if (nv > 0) { r = 0.0; }
+                    if (nv == 1) { z = 3.0; }
+                    if (nv == 2) { z = 0.0; }
+                } else {
+                    r = _eb_cx(v, nv);
+                    if (nv == 0) { r = mid + r; }
+                    z = _eb_sx(v, nv);
+                }
+                if (nu > 0) { z = 0.0; }
+                _eb_set(&_eb_o2, r * _eb_cx(u, nu), r * _eb_sx(u, nu), z);
+                for (var c = 0; c < 3; c = c + 1) {
+                    var d = _me_off(_eb_out[3 * m + c], _eb_o2[c], 1.0);
+                    if (d > worst) { worst = d; }
+                }
+            }
+        }
+    }
+    return worst;
+}
+var _eb_w3 = _eb_turned_worst(0.0, 1);
+assert_eq(_eb_w3 >= 0 && _eb_w3 <= 64, 1,
+  "a quarter of a cylinder: all six at 1681 places are the formula's, within 64 units");
+var _eb_w4 = _eb_turned_worst(0.0, 0);
+assert_eq(_eb_w4 >= 0 && _eb_w4 <= 128, 1, "an eighth of a ball: the same, within 128");
+var _eb_w5 = _eb_turned_worst(3.0, 0);
+assert_eq(_eb_w5 >= 0 && _eb_w5 <= 256, 1, "a ring: the same, within 256");
+fn _eb_pole() {
+    _eb_turned(0.0, 0);
+    var t, e = bspline_surface_derivs(&_eb_s, 0.3, 1.0, 0, 0, &_eb_out);
+    return _eb_out[2] == 1.0 && _eb_out[0] == 0.0 && _eb_out[3] == 0.0 && _eb_out[4] == 0.0 && _eb_out[5] == 0.0;
+}
+assert_eq(_eb_pole(), 1, "at the ball's pole the place is the pole, and dS/du is 0");
+
+# ----------------------------------------------------------------
+test_group("bspline: against exact fractions");
+# ----------------------------------------------------------------
+# A surface of degree 3 by 2 with 6 by 4 points, full mantissas everywhere, a double knot along u and one along v;
+# once with weights and once without. Expected: the same sums in Python Fractions, each rounded once. Four places:
+# inside a span, the crossing of both inner knots from before u and after v, the same from after u and before v, and
+# another span.
+var _eb_fku: i64[10] = {
+    0xBFCDD0CFE6EB0B9B, 0xBFCDD0CFE6EB0B9B, 0xBFCDD0CFE6EB0B9B, 0xBFCDD0CFE6EB0B9B,
+    0x3FDD3BCFB323FA14, 0x3FDD3BCFB323FA14, 0x3FFD21A03FA1233E, 0x3FFD21A03FA1233E,
+    0x3FFD21A03FA1233E, 0x3FFD21A03FA1233E
+};
+var _eb_fkv: i64[7] = {
+    0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3FDCC227BDD96003,
+    0x3FF0000000000000, 0x3FF0000000000000, 0x3FF0000000000000
+};
+var _eb_fp: i64[72] = {
+    0x3FDF02C3B55C74CC, 0x3FE83683E807A493, 0x3FFA142594ED7881, 0x3FD6A1BEEEB3FCA2,
+    0x3FF9E7664839EE80, 0x3FE086428BE83D5C, 0x3FDEAD92C7647D6A, 0x4001DD7FDB73E255,
+    0x3FF82B0747F129EC, 0x3FE33EBD9DD95D64, 0x4009FC30C12C345C, 0x3FD3EE7581FB98F4,
+    0x3FFD54A6D69C0185, 0x3FED03928A22D8F4, 0x3FFDE47FA8393C80, 0x3FFDDB7691ADC434,
+    0x3FF74FD7F5778BB4, 0x3FD9EE469623D05C, 0x3FF80F9FB759C370, 0x4006A3F18C27BE5C,
+    0x3FBBF1F1804B1040, 0x3FF9860B1F186FF8, 0x400A90C75DB6F957, 0x3FDA79F2E174697C,
+    0x4005F2B58B7E13A4, 0x3FEB56FA72C6DBA7, 0x3FFE8F2327AAA061, 0x4005576E6EEA4545,
+    0x3FFA6B6629D42B90, 0x3FF9AF1F31D48482, 0x400162B76224CB8C, 0x40061D44B16E5688,
+    0x3FC9459313BBD548, 0x4005DAD248999E15, 0x400A99485FD2BCB6, 0x3FD3FDC19B98F4E8,
+    0x400C142122B53FFA, 0x3FD2434045926B64, 0x3FF053FBCCA7F347, 0x400CA56F3FEB833B,
+    0x3FF7C1EA83C619E0, 0x3FF98A5E986E0DE1, 0x400A1461B6EF3062, 0x40077CE0F06ED2A1,
+    0x3FE61FF314C5E4E4, 0x400C0EF5B2B833B0, 0x400CC5AF143E9C96, 0x3FF10E1CFC48AD61,
+    0x40110B748F9F48CC, 0x3FCBFE57358D5E64, 0x3FFED838F28B6C33, 0x4010D17EB0621A6C,
+    0x3FF98DCF2D15ECBC, 0x3FE079B9EF44D126, 0x4010D53C57788D64, 0x4002E80D8A816906,
+    0x3FF047DB885C2073, 0x4013E3D8C357CB3A, 0x400F1531B9912859, 0x3FD96FCA4A16BFE0,
+    0x4015DF91E260C6E0, 0x3FA95802C171EB50, 0x3FF1966A5A139689, 0x4016407EF01FA26C,
+    0x3FF206D1927A4F1C, 0x3FF379471CDA1609, 0x4015F51DBEE6E32C, 0x400381C07E6107AC,
+    0x3FC12048D0776F80, 0x401788EF84CA44BE, 0x400E5779281BB68A, 0x3FD810AEE9043558
+};
+var _eb_fw: i64[24] = {
+    0x3FEE3508A67291F6, 0x3FE0934E10E195EE, 0x3FF2E36C83D797C1, 0x3FF2EB24712CA6A8,
+    0x3FF0E6EF019D29FC, 0x3FF1BE20DD7A92A7, 0x3FFBEF272E08B92D, 0x3FE473C2B9EF7531,
+    0x3FE446EB1E43F066, 0x3FE4BD87429CC4C1, 0x3FE70D9E16F54A82, 0x3FE4E9D4F93AE7AB,
+    0x3FFE6A707B64DB5E, 0x3FF6DD3BD0BBBE97, 0x3FF259CEB0A09840, 0x3FF85667B772110E,
+    0x3FFCDF7DA467328D, 0x3FED5699EAAB04FE, 0x3FF3360984047766, 0x3FFE35932ADE877F,
+    0x3FFB62555478819D, 0x3FE13D7DB71AA30E, 0x3FF75BB5A0E67DB4, 0x3FFBD1A11C92FADC
+};
+var _eb_fuv: i64[8] = {
+    0x3FDB43DFFC34BFDA, 0x3FD9BA114BEC8740, 0x3FDD3BCFB323FA14, 0x3FDCC227BDD96003,
+    0x3FDD3BCFB323FA14, 0x3FDCC227BDD96003, 0x3FEB625F5F1956A9, 0x3FECD5412A964041
+};
+var _eb_fx: i64[72] = {
+    0x40075D64999D352F, 0x4000023ADE7CBCDD, 0x3FF2AFCC7A1C68F8,
+    0x4001603526599D54, 0xBFD1F62CE309368B, 0x3FEB53DB7FFE020E,
+    0xBFEDF5AC42C176B9, 0x400692674C0F049B, 0xC0007A008BB3BE44,
+    0xC0302D63057F713F, 0x3FE3D0E4AFEB641A, 0xC02C44DE00F0DAFE,
+    0x3FF14AB25A2BD120, 0x3FF3AA91EB1327B0, 0x40015AEF5E5EC2B0,
+    0xBFF727002D970E62, 0xC018A7E3F03CE090, 0xC01CC13CB74923B1,
+    0x40077A53FAB4B209, 0x4000F790A9BF1AD6, 0x3FF159C93BF498B1,
+    0x3FFABF695AD12C85, 0xBFC974741506CBCB, 0x3FDFB0D62A07C55C,
+    0xBFEF3EA53F970A7C, 0x4004509B4B7739A3, 0xC002CF912B9CAF21,
+    0xC032E48158A08F03, 0x3FF64CABF5A62F4F, 0xC02DBE6E8F89A70B,
+    0x3FE329CC4A020F39, 0x3FED73F678DA9803, 0x3FFC6FD2458044F3,
+    0x40136DE10F095CD1, 0x3FE8DCC53F1F5961, 0x4015F6878C2B2CB4,
+    0x40077A53FAB4B209, 0x4000F790A9BF1AD6, 0x3FF159C93BF498B1,
+    0x3FFABF695AD12C85, 0xBFC974741506CBCB, 0x3FDFB0D62A07C55C,
+    0xBFEF3EA53F970A7C, 0x4004509B4B7739A3, 0xC002CF912B9CAF21,
+    0xC00C000DE8A5FD36, 0x3FE026EDD5B4F5BA, 0xC00D18713E131D6A,
+    0x3FE329CC4A020F39, 0x3FED73F678DA9803, 0x3FFC6FD2458044F3,
+    0xBFF5BB0787BBD76E, 0xC01C9AC0F8A391D5, 0xC01E2E25AF07230F,
+    0x400DCCD697F6DC13, 0x400B19E9D53C4FEA, 0x3FE8AD7B9E3E54DD,
+    0x3FFFE54C3772D373, 0x3FCDF836729CA93E, 0xBFC7D2397F8B7F1F,
+    0x3FF45D8BD89C96FC, 0x4005FDD4CFA7E5E5, 0x3FBC55BB4C0F0FA2,
+    0x3FE247E5B9AD16BD, 0xBFDB1441DC54E4E8, 0xBFF7A91E44757B49,
+    0x3FE3690751C0CCDA, 0x3FF88E7286F49443, 0xBFF9CDE65B64DE36,
+    0x3FFB39973279AA27, 0xC007E4387CD996FC, 0x40088FA520868222
+};
+var _eb_fy: i64[72] = {
+    0x40062BF7A9068F23, 0x400038916666C152, 0x3FF2535AC91682B8,
+    0x3FF97128D6C825F1, 0xBF9D15F600624579, 0x3FE0190D178AEEB5,
+    0xBFE9D623D8C7CE57, 0x4004CC491A91E835, 0xC002263013863CD6,
+    0xC015F1B3CBC4F4EE, 0xBFF63B97DD54246C, 0xC02022F49BF16DFC,
+    0x3FD9214A0F291640, 0x3FEE0F5A1740A194, 0x3FF318929C203BD1,
+    0xBFFA6DCB54437DD3, 0xC00D2AD6D3144A27, 0xC01434ACFBC43630,
+    0x40063A13A81F6761, 0x40012C1281C05533, 0x3FF0BA84ECBDE5E1,
+    0x3FF72A64DF821F11, 0xBF95A4EA87C16F86, 0x3FD44A37897EA33D,
+    0xBFEBEA22AB671146, 0x4003A02FB23A6AB9, 0xC003D291DFF0F0A3,
+    0xC014A6C85D1E8C42, 0xBFF099DDCCAE4A40, 0xC01FA9FAB160680C,
+    0x3FE03C75E8609845, 0x3FEF9B32C31BF0AD, 0x3FF782A84097D543,
+    0x40125150409DDFB2, 0xBFE128AC08BB231C, 0x401754F9158F7359,
+    0x40063A13A81F6761, 0x40012C1281C05533, 0x3FF0BA84ECBDE5E1,
+    0x3FF72A64DF821F11, 0xBF95A4EA87C16F86, 0x3FD44A37897EA33D,
+    0xBFEBEA22AB671146, 0x4003A02FB23A6AB9, 0xC003D291DFF0F0A3,
+    0x3FD6FC3E21B0A142, 0xBFE32F899325DC05, 0xBFFE9AD3193B6166,
+    0x3FE03C75E8609845, 0x3FEF9B32C31BF0AD, 0x3FF782A84097D543,
+    0xBFFADB61D5FBCE20, 0xC00E2ED3259DF79E, 0xC015B36587FD4603,
+    0x400C26EB55800DD3, 0x400A6BB7759C8655, 0x3FE715A2D52B00E4,
+    0x40001148E8CD55FD, 0x3FC6E435C640EFB0, 0x3FB86B624E6962CF,
+    0x3FF239CA6A1934BE, 0x4006E7205EAC9A89, 0x3FBBC116D64A0001,
+    0x3FF60915E8376CA6, 0xBFD7D1C8C32DF585, 0xBFFC09004D7DBA5E,
+    0x3FE53838A4904C99, 0x4002E57F2BA32942, 0xBFF29C7AF32743C9,
+    0x400EAE1FE517FA87, 0x3FEA9815F4D2B3DB, 0x400D4441E444632D
+};
+fn _eb_exact_worst(weights, want: *f64) {
+    var s: BsplineSurface;
+    var t, e = bspline_surface_init(&s, 3, 2, &_eb_fp, weights, 6, 4, &_eb_fku, 10, &_eb_fkv, 7);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    var worst = 0;
+    for (var i = 0; i < 4; i = i + 1) {
+        var t2, e2 = bspline_surface_derivs(&s, load64(&_eb_fuv + 16 * i), load64(&_eb_fuv + 16 * i + 8),
+          i == 1, i == 2, &_eb_out);
+        if (is_err_result(t2) == 1) { return 0 - 1; }
+        for (var m = 0; m < 18; m = m + 1) {
+            # how large a derivative is, by its order: 4, 32, 256
+            var size: f64 = 4.0;
+            if (m >= 3) { size = 32.0; }
+            if (m >= 9) { size = 256.0; }
+            var d = _me_off(_eb_out[m], want[18 * i + m], size);
+            if (d > worst) { worst = d; }
+        }
+    }
+    return worst;
+}
+var _eb_w6 = _eb_exact_worst(&_eb_fw, &_eb_fx);
+assert_eq(_eb_w6 >= 0 && _eb_w6 <= 8, 1, "with weights: all 72 numbers within 8 units of the exact ones");
+var _eb_w7 = _eb_exact_worst(0, &_eb_fy);
+assert_eq(_eb_w7 >= 0 && _eb_w7 <= 4, 1, "without weights: within 4");
+
+# ----------------------------------------------------------------
+test_group("bspline: any size, any place");
+# ----------------------------------------------------------------
+# The surface above with its points times 2^ep, its weights times 2^ew, its knots times 2^ek: the derivatives are
+# the same ones times powers of two, bit for bit, since a power of two commutes with every rounding. 1 when all 18
+# agree.
+fn _eb_pow2(e): f64 { return _bs_ldexp(1.0, e); }
+fn _eb_scaled(ep, ew, ek) {
+    var p: f64[72];
+    var w: f64[24];
+    var ku: f64[10];
+    var kv: f64[7];
+    for (var i = 0; i < 72; i = i + 1) { p[i] = _bs_ldexp(load64(&_eb_fp + 8 * i), ep); }
+    for (var i = 0; i < 24; i = i + 1) { w[i] = _bs_ldexp(load64(&_eb_fw + 8 * i), ew); }
+    for (var i = 0; i < 10; i = i + 1) { ku[i] = _bs_ldexp(load64(&_eb_fku + 8 * i), ek); }
+    for (var i = 0; i < 7; i = i + 1) { kv[i] = _bs_ldexp(load64(&_eb_fkv + 8 * i), ek); }
+    var s: BsplineSurface;
+    var s0: BsplineSurface;
+    var t, e = bspline_surface_init(&s0, 3, 2, &_eb_fp, &_eb_fw, 6, 4, &_eb_fku, 10, &_eb_fkv, 7);
+    var t2, e2 = bspline_surface_init(&s, 3, 2, &p, &w, 6, 4, &ku, 10, &kv, 7);
+    if (_me_code(t, e) != 0 || _me_code(t2, e2) != 0 || s0.plain != 1 || s.plain != 0) { return 0; }
+    for (var i = 0; i < 4; i = i + 1) {
+        var u: f64 = load64(&_eb_fuv + 16 * i);
+        var v: f64 = load64(&_eb_fuv + 16 * i + 8);
+        var t3, e3 = bspline_surface_derivs(&s0, u, v, 0, 0, &_eb_o2);
+        var t4, e4 = bspline_surface_derivs(&s, _bs_ldexp(u, ek), _bs_ldexp(v, ek), 0, 0, &_eb_out);
+        if (_me_code(t3, e3) != 0 || _me_code(t4, e4) != 0) { return 0; }
+        for (var m = 0; m < 18; m = m + 1) {
+            var by = ep;
+            if (m >= 3) { by = ep - ek; }
+            if (m >= 9) { by = ep - 2 * ek; }
+            if (_bs_ldexp(_eb_o2[m], by) != _eb_out[m]) { return 0; }
+        }
+    }
+    return 1;
+}
+assert_eq(_eb_scaled(1010, 0, 0), 1, "points up to 2^1013: the same bits");
+assert_eq(_eb_scaled(0 - 960, 0, 0), 1, "points of 2^-960: the same bits");
+assert_eq(_eb_scaled(0, 1010, 0), 1,
+  "weights of 2^1010: the same bits, and so every weight is only worth what it is beside the others");
+assert_eq(_eb_scaled(0, 0 - 1015, 0), 1, "weights of 2^-1015: the same");
+assert_eq(_eb_scaled(0, 0, 400), 1, "knots 2^400 apart: the same bits, each derivative by its power");
+assert_eq(_eb_scaled(0 - 700, 0, 0 - 400), 1, "knots 2^-400 apart under points of 2^-700: the same");
+assert_eq(_eb_scaled(1000, 0 - 900, 450), 1, "all three at once");
+# Each axis on its own: x times 2^900, y as it is, z times 2^-900. What is asked along z isn't lost beside x.
+fn _eb_axes() {
+    var p: f64[72];
+    for (var i = 0; i < 72; i = i + 1) { p[i] = _bs_ldexp(load64(&_eb_fp + 8 * i), 900 - 900 * (i % 3)); }
+    var s: BsplineSurface;
+    var s0: BsplineSurface;
+    var t, e = bspline_surface_init(&s0, 3, 2, &_eb_fp, &_eb_fw, 6, 4, &_eb_fku, 10, &_eb_fkv, 7);
+    var t2, e2 = bspline_surface_init(&s, 3, 2, &p, &_eb_fw, 6, 4, &_eb_fku, 10, &_eb_fkv, 7);
+    if (_me_code(t, e) != 0 || _me_code(t2, e2) != 0) { return 0; }
+    for (var i = 0; i < 4; i = i + 1) {
+        var u: f64 = load64(&_eb_fuv + 16 * i);
+        var v: f64 = load64(&_eb_fuv + 16 * i + 8);
+        var t3, e3 = bspline_surface_derivs(&s0, u, v, 0, 0, &_eb_o2);
+        var t4, e4 = bspline_surface_derivs(&s, u, v, 0, 0, &_eb_out);
+        if (_me_code(t3, e3) != 0 || _me_code(t4, e4) != 0) { return 0; }
+        for (var m = 0; m < 18; m = m + 1) {
+            if (_bs_ldexp(_eb_o2[m], 900 - 900 * (m % 3)) != _eb_out[m]) { return 0; }
+        }
+    }
+    return 1;
+}
+assert_eq(_eb_axes(), 1, "x times 2^900 and z times 2^-900: each axis has its own bits");
+# One point far away, the last of those that count, or the first: nothing overflows on the way to a place that is
+# finite. A bilinear patch of 2^1020 at one corner, and its middle: a quarter of that.
+fn _eb_far_point(at, axis) {
+    var p: f64[12];
+    for (var i = 0; i < 12; i = i + 1) { p[i] = 0.0; }
+    p[3 * at + axis] = _bs_ldexp(1.0, 1020);
+    var w: f64[4];
+    for (var i = 0; i < 4; i = i + 1) { w[i] = _bs_ldexp(1.0, 1000); }
+    var t, e = bspline_surface_init(&_eb_s, 1, 1, &p, &w, 2, 2, &_eb_k1, 4, &_eb_k1, 4);
+    var t2, e2 = bspline_surface_derivs(&_eb_s, 0.5, 0.5, 0, 0, &_eb_out);
+    if (_me_code(t, e) != 0 || _me_code(t2, e2) != 0) { return 0; }
+    return _eb_out[axis] == _bs_ldexp(1.0, 1018) && f64_abs(_eb_out[12 + axis]) == _bs_ldexp(1.0, 1020)
+    && f64_abs(_eb_out[3 + axis]) == _bs_ldexp(1.0, 1019);
+}
+fn _eb_far_points() {
+    var ok = 0;
+    for (var i = 0; i < 12; i = i + 1) { ok = ok + _eb_far_point(i / 3, i % 3); }
+    return ok;
+}
+assert_eq(_eb_far_points(), 12,
+  "one corner at 2^1020 and weights of 2^1000: the middle is at 2^1018, whichever corner and axis it is");
+# A corner is met bit for bit, whatever the sizes of the others: 0.3 isn't 10^16 + (0.3 - 10^16).
+fn _eb_corner_x(c): f64 {
+    if (c == 0) { return 10000000000000000.0; }
+    if (c == 1) { return 0.3; }
+    if (c == 2) { return 300000000.1; }
+    return 0.7;
+}
+fn _eb_corner_bits() {
+    var p: f64[27];
+    for (var i = 0; i < 27; i = i + 1) { p[i] = 10000000000000000.0 * f64_from((i % 5) + 1); }
+    for (var c = 0; c < 4; c = c + 1) {
+        _eb_set(&p + 24 * (6 * (c / 2) + 2 * (c % 2)), _eb_corner_x(c), 0.1 * f64_from(c), 0.7);
+    }
+    var t, e = bspline_surface_init(&_eb_s, 2, 2, &p, &_eb_sw, 3, 3, &_eb_k2, 6, &_eb_k2, 6);
+    if (_me_code(t, e) != 0) { return 0; }
+    for (var c = 0; c < 4; c = c + 1) {
+        var t2, e2 = bspline_surface_derivs(&_eb_s, f64_from(c / 2), f64_from(c % 2), 0, 0, &_eb_out);
+        if (_eb_out[0] != _eb_corner_x(c) || _eb_out[1] != 0.1 * f64_from(c) || _eb_out[2] != 0.7) { return 0; }
+    }
+    return 1;
+}
+assert_eq(_eb_corner_bits(), 1, "a surface's four corners are its corner points, bit for bit, among points of 10^16");
+# The powers of two that this rests on.
+assert_eq(f64_eq(_bs_ldexp(3.0, 0 - 1074), hisab_bits(3)), 1, "3 * 2^-1074 is 3 units");
+assert_eq(_bs_ldexp(hisab_bits(1), 2097) == _bs_ldexp(1.0, 1023), 1, "2^-1074 * 2^2097 is 2^1023");
+assert_eq(_bs_ldexp(-3.0, 1000) == -3.0 * _bs_ldexp(1.0, 1000), 1, "-3 * 2^1000");
+assert_eq(_bs_ldexp(_bs_ldexp(5.0, 1020), 0 - 2040) == _bs_ldexp(5.0, 0 - 1020), 1, "5 * 2^1020 * 2^-2040");
+fn _eb_logs() {
+    return _bs_ilogb(load64(&_eb_k2 + 24)) == 0 && _bs_ilogb(0x7FEFFFFFFFFFFFFF) == 1023 && _bs_ilogb(1) == 0 - 1074
+    && _bs_ilogb(0x000FFFFFFFFFFFFF) == 0 - 1023 && _bs_ilogb(0x0010000000000000) == 0 - 1022;
+}
+assert_eq(_eb_logs(), 1,
+  "the exponents of 1, DBL_MAX, 2^-1074, the greatest subnormal number and the least normal one");
+# A surface moved by 2^40 along each axis, its coordinates kept to 2^-10 so that the move is exact: no derivative
+# moves a bit.
+fn _eb_moved() {
+    var p: f64[72];
+    var far: f64[72];
+    var by: f64 = _bs_ldexp(1.0, 40);
+    for (var i = 0; i < 72; i = i + 1) {
+        p[i] = f64_floor(f64_mul(load64(&_eb_fp + 8 * i), 1024.0)) * 0.0009765625;
+        far[i] = p[i] + by;
+    }
+    var s: BsplineSurface;
+    var s0: BsplineSurface;
+    var t, e = bspline_surface_init(&s0, 3, 2, &p, &_eb_fw, 6, 4, &_eb_fku, 10, &_eb_fkv, 7);
+    var t2, e2 = bspline_surface_init(&s, 3, 2, &far, &_eb_fw, 6, 4, &_eb_fku, 10, &_eb_fkv, 7);
+    if (e != 0 || e2 != 0) { return 0; }
+    for (var i = 0; i < 4; i = i + 1) {
+        var u: f64 = load64(&_eb_fuv + 16 * i);
+        var v: f64 = load64(&_eb_fuv + 16 * i + 8);
+        var t3, e3 = bspline_surface_derivs(&s0, u, v, 0, 0, &_eb_o2);
+        var t4, e4 = bspline_surface_derivs(&s, u, v, 0, 0, &_eb_out);
+        for (var m = 3; m < 18; m = m + 1) { if (_eb_o2[m] != _eb_out[m]) { return 0; } }
+    }
+    return 1;
+}
+assert_eq(_eb_moved(), 1, "moved 2^40 away: not a bit of a derivative changes");
+# The greatest degree, 31: over one span the points (i / 31, j / 31, i j / 961) are the surface (u, v, u v).
+var _eb_bp: f64[3072];
+var _eb_b31: f64[64];
+_eb_ends(&_eb_b31, 31);
+fn _eb_deg31() {
+    for (var i = 0; i < 32; i = i + 1) {
+        for (var j = 0; j < 32; j = j + 1) {
+            _eb_set(&_eb_bp + (32 * i + j) * 24, f64_from(i) / 31.0, f64_from(j) / 31.0, f64_from(i * j) / 961.0);
+        }
+    }
+    var t, e = bspline_surface_init(&_eb_s, 31, 31, &_eb_bp, 0, 32, 32, &_eb_b31, 64, &_eb_b31, 64);
+    if (e != 0) { return 0 - 1; }
+    var worst = 0;
+    for (var i = 0; i <= 8; i = i + 1) {
+        var u: f64 = f64_from(i) * 0.125;
+        var v: f64 = 0.3;
+        var t2, e2 = bspline_surface_derivs(&_eb_s, u, v, 0, 0, &_eb_out);
+        if (e2 != 0) { return 0 - 1; }
+        for (var m = 0; m < 18; m = m + 1) { _eb_o2[m] = 0.0; }
+        _eb_set(&_eb_o2, u, v, u * v);
+        _eb_set(&_eb_o2 + 24, 1.0, 0.0, v);
+        _eb_set(&_eb_o2 + 48, 0.0, 1.0, u);
+        _eb_o2[14] = 1.0;
+        for (var m = 0; m < 18; m = m + 1) {
+            var d = _me_off(_eb_out[m], _eb_o2[m], 1.0);
+            if (d > worst) { worst = d; }
+        }
+    }
+    return worst;
+}
+var _eb_w8 = _eb_deg31();
+assert_eq(_eb_w8 >= 0 && _eb_w8 <= 4096, 1,
+  "degree 31 both ways: (u, v, u v) and its derivatives, within 4096 units");
+
+# ----------------------------------------------------------------
+test_group("bspline: what a record refuses");
+# ----------------------------------------------------------------
+# A curve of degree 2 with 4 points, knots 0 0 0 1 2 2 2, and one thing changed.
+var _eb_rk: f64[7];
+var _eb_rp: f64[12];
+var _eb_rw: f64[4];
+var _eb_rc: i64[6];
+fn _eb_right() {
+    for (var i = 0; i < 7; i = i + 1) { _eb_rk[i] = 0.0; }
+    _eb_rk[3] = 1.0;
+    _eb_set(&_eb_rk + 32, 2.0, 2.0, 2.0);
+    for (var i = 0; i < 12; i = i + 1) { _eb_rp[i] = f64_from(i); }
+    for (var i = 0; i < 4; i = i + 1) { _eb_rw[i] = 1.5; }
+    return 0;
+}
+# The answer with word `at` of `a` replaced by v; 1 when the record is then not all 0, though refused.
+fn _eb_wrong(a: *f64, at, v: f64) {
+    _eb_right();
+    a[at] = v;
+    memset(&_eb_rc, 1, sizeof(BsplineCurve));
+    var t, e = bspline_curve_init(&_eb_rc, 2, &_eb_rp, &_eb_rw, 4, &_eb_rk, 7);
+    if (e != 0) { for (var i = 0; i < 6; i = i + 1) { if (load64(&_eb_rc + 8 * i) != 0) { return 1; } } }
+    return _me_code(t, e);
+}
+var _eb_nan: f64 = 0x7FF8000000000000;
+var _eb_inf: f64 = F64_POS_INF;
+var _eb_big: f64 = 0x7FC0000000000000;      # 2^1021
+assert_eq(_eb_wrong(&_eb_rk, 3, 1.0), 0, "the right one is taken");
+assert_eq(_eb_wrong(&_eb_rk, 3, 2.5), HSB_ERR_INVALID_INPUT, "knots that go back");
+assert_eq(_eb_wrong(&_eb_rk, 0, 0.5), HSB_ERR_INVALID_INPUT, "... the first ones too, outside the range");
+assert_eq(_eb_wrong(&_eb_rk, 6, 1.0), HSB_ERR_INVALID_INPUT, "... and the last");
+assert_eq(_eb_wrong(&_eb_rk, 3, _eb_nan), HSB_ERR_INVALID_INPUT, "a knot that isn't a number");
+assert_eq(_eb_wrong(&_eb_rk, 6, _eb_inf), HSB_ERR_INVALID_INPUT, "an infinite one");
+assert_eq(_eb_wrong(&_eb_rk, 6, _eb_big), HSB_ERR_OUT_OF_RANGE, "one of 2^1021");
+assert_eq(_eb_wrong(&_eb_rw, 2, hisab_bits(1)), 0, "a weight of 2^-1074 is one");
+assert_eq(_eb_wrong(&_eb_rw, 2, 0.0), HSB_ERR_INVALID_INPUT, "a weight of 0");
+assert_eq(_eb_wrong(&_eb_rw, 2, -0.0), HSB_ERR_INVALID_INPUT, "... of -0");
+assert_eq(_eb_wrong(&_eb_rw, 3, -1.0), HSB_ERR_INVALID_INPUT, "... below 0");
+assert_eq(_eb_wrong(&_eb_rw, 0, _eb_nan), HSB_ERR_INVALID_INPUT, "... that isn't a number");
+assert_eq(_eb_wrong(&_eb_rw, 0, _eb_inf), HSB_ERR_INVALID_INPUT, "... without end");
+assert_eq(_eb_wrong(&_eb_rp, 11, _eb_nan), HSB_ERR_INVALID_INPUT,
+  "a coordinate that isn't a number, the last of all");
+assert_eq(_eb_wrong(&_eb_rp, 0, _eb_inf), HSB_ERR_INVALID_INPUT, "an infinite one");
+assert_eq(_eb_wrong(&_eb_rp, 5, -_eb_big), HSB_ERR_OUT_OF_RANGE, "one of -2^1021");
+fn _eb_init(degree, ctrl, n, knots, nk) {
+    _eb_right();
+    var t, e = bspline_curve_init(&_eb_rc, degree, ctrl, 0, n, knots, nk);
+    return _me_code(t, e);
+}
+assert_eq(_eb_init(2, &_eb_rp, 4, &_eb_rk, 7), 0, "without weights: taken");
+assert_eq(_eb_init(2, &_eb_rp, 4, &_eb_rk, 6), HSB_ERR_INVALID_INPUT, "one knot too few");
+assert_eq(_eb_init(2, &_eb_rp, 4, &_eb_rk, 8), HSB_ERR_INVALID_INPUT, "one too many");
+assert_eq(_eb_init(2, &_eb_rp, 2, &_eb_rk, 5), HSB_ERR_INVALID_INPUT, "too few points for the degree");
+assert_eq(_eb_init(0 - 1, &_eb_rp, 4, &_eb_rk, 4), HSB_ERR_INVALID_INPUT, "a degree below 0");
+assert_eq(_eb_init(32, &_eb_bp, 40, &_eb_bp, 73), HSB_ERR_INVALID_INPUT, "a degree of 32");
+assert_eq(_eb_init(2, &_eb_rp, 0x7FFFFFFFFFFFFFFF, &_eb_rk, 0x7FFFFFFFFFFFFFFF + 3), HSB_ERR_INVALID_INPUT,
+  "a count whose sum with the degree wraps");
+assert_eq(_eb_init(2, 0, 4, &_eb_rk, 7), HSB_ERR_INVALID_INPUT, "no points");
+assert_eq(_eb_init(2, &_eb_rp, 4, 0, 7), HSB_ERR_INVALID_INPUT, "no knots");
+fn _eb_nospan() {
+    for (var i = 0; i < 7; i = i + 1) { _eb_rk[i] = 1.0; }
+    _eb_rk[6] = 2.0;                                       # knots[2] = knots[4]: a range of one place
+    var t, e = bspline_curve_init(&_eb_rc, 2, &_eb_rp, 0, 4, &_eb_rk, 7);
+    return _me_code(t, e);
+}
+assert_eq(_eb_nospan(), HSB_ERR_INVALID_INPUT, "a range without width");
+# One direction wrong at a time, the other right.
+fn _eb_surf(pu, pv, nu, nv, nku, nkv, weights) {
+    _eb_right();
+    var t, e = bspline_surface_init(&_eb_s, pu, pv, &_eb_bp, weights, nu, nv, &_eb_rk, nku, &_eb_rk, nkv);
+    return _me_code(t, e);
+}
+assert_eq(_eb_surf(2, 2, 4, 4, 7, 7, 0), 0, "a surface of 4 by 4 points: taken");
+assert_eq(_eb_surf(2, 2, 4, 4, 6, 7, 0), HSB_ERR_INVALID_INPUT, "... with a knot too few along u");
+assert_eq(_eb_surf(2, 2, 4, 4, 7, 8, 0), HSB_ERR_INVALID_INPUT, "... with one too many along v");
+assert_eq(_eb_surf(2, 2, 4, 4, 7, 7, &_eb_bp), HSB_ERR_INVALID_INPUT, "... with a first weight of 0");
+# A place, asked wrongly: nothing is written.
+fn _eb_ask(t: f64, side) {
+    _eb_mark();
+    var r, e = bspline_curve_derivs(&_eb_rc, t, side, &_eb_out);
+    return _eb_refused(r, e);
+}
+_eb_init(2, &_eb_rp, 4, &_eb_rk, 7);
+assert_eq(_eb_ask(-0.001, 0), HSB_ERR_OUT_OF_RANGE, "a place before the start: refused, out untouched");
+assert_eq(_eb_ask(2.001, 0), HSB_ERR_OUT_OF_RANGE, "... after the end");
+assert_eq(_eb_ask(_eb_nan, 0), HSB_ERR_INVALID_INPUT, "... that isn't a number");
+assert_eq(_eb_ask(1.0, 2), HSB_ERR_INVALID_INPUT, "a side that there isn't");
+memset(&_eb_rc, 0, sizeof(BsplineCurve));
+assert_eq(_eb_ask(1.0, 0), HSB_ERR_INVALID_INPUT, "a record that was refused");
+fn _eb_ask2(u: f64, v: f64, su, sv, what) {
+    _eb_mark();
+    if (what == 0) {
+        var r, e = bspline_surface_derivs(&_eb_s, u, v, su, sv, &_eb_out);
+        return _eb_refused(r, e);
+    }
+    if (what == 1) {
+        var r1, e1 = bspline_surface_second_bound(&_eb_s, u, v, 0.0, 1.0, &_eb_out);
+        return _eb_refused(r1, e1);
+    }
+    var r2, e2 = bspline_surface_second_bound(&_eb_s, 0.0, 1.0, u, v, &_eb_out);
+    return _eb_refused(r2, e2);
+}
+_eb_surf(2, 2, 4, 4, 7, 7, 0);
+assert_eq(_eb_ask2(0.5, 2.5, 0, 0, 0), HSB_ERR_OUT_OF_RANGE, "a surface's place outside along v");
+assert_eq(_eb_ask2(2.5, 0.5, 0, 0, 0), HSB_ERR_OUT_OF_RANGE, "... along u");
+assert_eq(_eb_ask2(2.5, _eb_nan, 0, 0, 0), HSB_ERR_INVALID_INPUT, "... and no number along v, which is the worse");
+assert_eq(_eb_ask2(0.5, 0.5, 0, 7, 0), HSB_ERR_INVALID_INPUT, "... no side along v");
+assert_eq(_eb_ask2(1.0, 0.5, 0, 0, 1), HSB_ERR_INVALID_INPUT, "a bound over a range that goes back");
+assert_eq(_eb_ask2(0.5, 2.5, 0, 0, 2), HSB_ERR_OUT_OF_RANGE, "... that leaves the knots along v");
+assert_eq(_eb_ask2(-0.5, 0.5, 0, 0, 1), HSB_ERR_OUT_OF_RANGE, "... along u");
+assert_eq(_eb_ask2(_eb_nan, 0.5, 0, 0, 2), HSB_ERR_INVALID_INPUT, "... that isn't a number");
+# A derivative past the greatest f64: knots 2^-600 apart make the second one about 2^1200.
+fn _eb_steep(what, axis) {
+    _eb_right();
+    for (var i = 0; i < 7; i = i + 1) { _eb_rk[i] = _bs_ldexp(_eb_rk[i], 0 - 600); }
+    _eb_rp[6 + axis] = _eb_rp[6 + axis] + 1.0;             # else they are in line, evenly
+    var t, e = bspline_curve_init(&_eb_rc, 2, &_eb_rp, 0, 4, &_eb_rk, 7);
+    if (e != 0) { return 1; }
+    if (what == 0) { return _eb_ask(0.0, 0); }
+    _eb_mark();
+    var t2, e2 = bspline_curve_second_bound(&_eb_rc, 0.0, _eb_rk[6], &_eb_out);
+    return _eb_refused(t2, e2);
+}
+assert_eq(_eb_steep(0, 0), HSB_ERR_OUT_OF_RANGE, "a second derivative of 2^1200 along x is refused, out untouched");
+assert_eq(_eb_steep(0, 1), HSB_ERR_OUT_OF_RANGE, "... along y");
+assert_eq(_eb_steep(0, 2), HSB_ERR_OUT_OF_RANGE, "... along z");
+assert_eq(_eb_steep(1, 1), HSB_ERR_OUT_OF_RANGE, "... and so is its bound");
+# Nothing given where something has to be.
+fn _eb_none(what) {
+    _eb_surf(2, 2, 4, 4, 7, 7, 0);
+    if (what == 0) {
+        var t, e = bspline_curve_init(0, 2, &_eb_rp, 0, 4, &_eb_rk, 7);
+        return _me_code(t, e);
+    }
+    if (what == 1) {
+        var t1, e1 = bspline_surface_init(0, 2, 2, &_eb_bp, 0, 4, 4, &_eb_rk, 7, &_eb_rk, 7);
+        return _me_code(t1, e1);
+    }
+    if (what == 2) {
+        var t2, e2 = bspline_curve_derivs(0, 0.5, 0, &_eb_out);
+        return _me_code(t2, e2);
+    }
+    if (what == 3) {
+        var t3, e3 = bspline_surface_derivs(&_eb_s, 0.5, 0.5, 0, 0, 0);
+        return _me_code(t3, e3);
+    }
+    if (what == 4) {
+        var t4, e4 = bspline_surface_derivs(0, 0.5, 0.5, 0, 0, &_eb_out);
+        return _me_code(t4, e4);
+    }
+    if (what == 5) {
+        var t5, e5 = bspline_surface_second_bound(&_eb_s, 0.5, 0.6, 0.5, 0.6, 0);
+        return _me_code(t5, e5);
+    }
+    if (what == 6) {
+        var t6, e6 = bspline_surface_second_bound(0, 0.5, 0.6, 0.5, 0.6, &_eb_out);
+        return _me_code(t6, e6);
+    }
+    if (what == 7) {
+        var t7, e7 = bspline_curve_second_bound(0, 0.5, 0.6, &_eb_out);
+        return _me_code(t7, e7);
+    }
+    _eb_init(2, &_eb_rp, 4, &_eb_rk, 7);
+    if (what == 8) {
+        var t8, e8 = bspline_curve_derivs(&_eb_rc, 0.5, 0, 0);
+        return _me_code(t8, e8);
+    }
+    if (what == 9) {
+        var t9, e9 = bspline_curve_second_bound(&_eb_rc, 0.5, 0.6, 0);
+        return _me_code(t9, e9);
+    }
+    memset(&_eb_rc, 0, sizeof(BsplineCurve));
+    memset(&_eb_s, 0, sizeof(BsplineSurface));
+    if (what == 10) {
+        var t10, e10 = bspline_curve_second_bound(&_eb_rc, 0.5, 0.6, &_eb_out);
+        return _me_code(t10, e10);
+    }
+    if (what == 11) {
+        var t11, e11 = bspline_surface_second_bound(&_eb_s, 0.5, 0.6, 0.5, 0.6, &_eb_out);
+        return _me_code(t11, e11);
+    }
+    var t12, e12 = bspline_surface_derivs(&_eb_s, 0.5, 0.5, 0, 0, &_eb_out);
+    return _me_code(t12, e12);
+}
+fn _eb_nones() {
+    for (var i = 0; i < 13; i = i + 1) { if (_eb_none(i) != HSB_ERR_INVALID_INPUT) { return i; } }
+    return 0 - 1;
+}
+assert_eq(_eb_nones(), 0 - 1, "no record, no place to write to, or a record that was refused: each is an Err");
+
+# ----------------------------------------------------------------
+test_group("bspline: the bound on the second derivatives");
+# ----------------------------------------------------------------
+var _eb_b: f64[3];
+fn _eb_bound1(t0: f64, t1: f64) {
+    var t, e = bspline_curve_second_bound(&_eb_c, t0, t1, &_eb_b);
+    return _me_code(t, e);
+}
+fn _eb_bound2(u0: f64, u1: f64, v0: f64, v1: f64) {
+    var t, e = bspline_surface_second_bound(&_eb_s, u0, u1, v0, v1, &_eb_b);
+    return _me_code(t, e);
+}
+# 1 when got is at least want, and no more than `by` times it.
+fn _eb_just(got: f64, want: f64, by: f64) { return got >= want && got <= want * by; }
+# The second derivative of the quarter circle above is 4 / (1 + t^2)^(3/2) long: (3t^2 - 1)^2 + t^2 (t^2 - 3)^2 = (1
+# + t^2)^3.
+fn _eb_len2(t: f64): f64 {
+    var d: f64 = 1.0 + t * t;
+    return 4.0 / (d * f64_sqrt(d));
+}
+_eb_curve(2, &_eb_arc, &_eb_arcw, 3, &_eb_k2);
+# Over n equal ranges: how many bounds are too small, and a million more when one is over `by` times the longest
+# there.
+fn _eb_ranges(n, by: f64) {
+    var bad = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        var a: f64 = f64_from(i) / f64_from(n);
+        if (_eb_bound1(a, f64_from(i + 1) / f64_from(n)) != 0) { return 0 - 1; }
+        var want: f64 = _eb_len2(a) * 0.999999999999999;    # the formula's own rounding
+        if (_eb_b[0] < want) { bad = bad + 1; }
+        if (_eb_b[0] > want * by) { bad = bad + 1000000; }
+    }
+    return bad;
+}
+assert_eq(_eb_ranges(1, 10.0), 0, "a quarter circle in one: not too small, and within 10 times");
+assert_eq(_eb_ranges(4, 2.5), 0, "in 4 ranges: within 2.5 times");
+assert_eq(_eb_ranges(64, 1.06), 0, "in 64: within 6 %");
+assert_eq(_eb_ranges(4096, 1.016), 0, "in 4096: within 1.6 %, as no range counts as less than 1/256 of its span");
+# Without weights the longest coefficient is the longest derivative where it is constant or straight.
+var _eb_qk: f64[8];
+var _eb_qp: f64[15];
+fn _eb_steps() {
+    # C'' is 2 on [0, 1], 10 on [1, 2] and -4 on [2, 3]: each second difference of a quadratic spline, by its knots.
+    _eb_set(&_eb_qk, 0.0, 0.0, 0.0);
+    _eb_set(&_eb_qk + 24, 1.0, 2.0, 3.0);
+    _eb_qk[6] = 3.0;
+    _eb_qk[7] = 3.0;
+    # C' starts at 1 and so has the values 3, 13 and 9 at the knots after that. The points are C's polar form, each
+    # the one before plus C' at the knot between them times half the two spans beside it.
+    _eb_set(&_eb_qp, 0.0, 0.0, 0.0);
+    _eb_set(&_eb_qp + 24, 0.5, 0.0, 0.0);
+    _eb_set(&_eb_qp + 48, 3.5, 0.0, 0.0);
+    _eb_set(&_eb_qp + 72, 16.5, 0.0, 0.0);
+    _eb_set(&_eb_qp + 96, 21.0, 0.0, 0.0);
+    return _eb_curve(2, &_eb_qp, 0, 5, &_eb_qk);
+}
+assert_eq(_eb_steps(), 0, "three parabolas in a row, which bend 2, 10 and 4");
+var _eb_tight: f64 = 1.000000001;
+# At one place the bound is over 1/256 of a span, where rounding is allowed 2^16 times as much of it.
+var _eb_near: f64 = 1.0000001;
+assert_eq(_eb_bound1(0.0, 1.0) == 0 && _eb_just(_eb_b[0], 2.0, _eb_tight), 1,
+  "over the first it is 2, whatever lies beyond its end");
+assert_eq(_eb_bound1(0.25, 1.5) == 0 && _eb_just(_eb_b[0], 10.0, _eb_tight), 1, "over parts of the first two 10");
+assert_eq(_eb_bound1(2.0, 3.0) == 0 && _eb_just(_eb_b[0], 4.0, _eb_tight), 1, "over the third 4");
+assert_eq(_eb_bound1(0.0, 3.0) == 0 && _eb_just(_eb_b[0], 10.0, _eb_tight), 1, "over all of it 10");
+assert_eq(_eb_bound1(0.5, 0.5) == 0 && _eb_just(_eb_b[0], 2.0, _eb_near), 1, "at one place inside the first 2");
+assert_eq(_eb_bound1(1.0, 1.0) == 0 && _eb_just(_eb_b[0], 10.0, _eb_near), 1,
+  "at the knot between two the greater of both sides");
+assert_eq(_eb_bound1(2.0, 2.0) == 0 && _eb_just(_eb_b[0], 10.0, _eb_near), 1,
+  "... at the next as well, there from the side before");
+assert_eq(_eb_bound1(0.0, 0.0) == 0 && _eb_just(_eb_b[0], 2.0, _eb_near), 1, "at the start the one there is");
+assert_eq(_eb_bound1(3.0, 3.0) == 0 && _eb_just(_eb_b[0], 4.0, _eb_near), 1, "at the end too");
+# Rounding: three points in a row whose thirds were rounded bend by 3 * 2^-53, and the sums that lead to the bound
+# lose it.
+var _eb_tp: f64[9];
+_eb_set(&_eb_tp, 0.3333333333333333, 0.0, 0.0);
+_eb_set(&_eb_tp + 24, 1.1111111111111112, 0.0, 0.0);
+_eb_set(&_eb_tp + 48, 1.8888888888888888, 0.0, 0.0);
+_eb_curve(2, &_eb_tp, 0, 3, &_eb_k2);
+var _eb_tt: f64 = 0x3CB8000000000000;                       # 3 * 2^-53 = 2 |P0 - 2 P1 + P2|, exactly
+assert_eq(_eb_bound1(0.0, 0.625) == 0 && _eb_b[0] >= _eb_tt && _eb_b[0] < 0.00000000001, 1,
+  "three points that rounding took off their line: the bound is not below 3 * 2^-53, and below 10^-11");
+# The same along u, without weights and with weights of 1; and a patch of four corners whose twist is rounding alone,
+# 6 * 2^-52 and 2^-50, both exact sums of its corners.
+fn _eb_rounded(what) {
+    var w = 0;
+    if (what % 2 == 1) { w = &_eb_rw; }
+    _eb_right();
+    for (var i = 0; i < 4; i = i + 1) { _eb_rw[i] = 1.0; }
+    if (what < 2) {
+        var t, e = bspline_surface_init(&_eb_s, 2, 0, &_eb_tp, w, 3, 1, &_eb_k2, 6, &_eb_k2 + 16, 2);
+        if (_me_code(t, e) != 0 || _eb_bound2(0.0, 0.625, 0.0, 1.0) != 0) { return 0; }
+        return _eb_b[0] >= _eb_tt && _eb_b[0] < 0.00000000001 && _eb_b[2] < 0.00000000001;
+    }
+    var p: f64[12];
+    for (var i = 0; i < 12; i = i + 1) { p[i] = 0.0; }
+    p[0] = 1.9;
+    p[3] = 2.3;
+    p[6] = 8.333333333333334;
+    p[9] = 8.733333333333333;
+    var twist: f64 = 0x3CD8000000000000;                   # 6 * 2^-52
+    var end: f64 = 0.5;
+    if (what == 3) {
+        p[0] = 3.4285714285714284;
+        p[3] = 4.285714285714286;
+        p[6] = 3.857142857142857;
+        p[9] = 4.7142857142857135;
+        twist = 0x3CD0000000000000;                        # 2^-50
+        end = 1.0;
+    }
+    var t2, e2 = bspline_surface_init(&_eb_s, 1, 1, &p, w, 2, 2, &_eb_k1, 4, &_eb_k1, 4);
+    if (_me_code(t2, e2) != 0 || _eb_bound2(0.375, end, 0.25, 0.75) != 0) { return 0; }
+    return _eb_b[1] >= twist && _eb_b[1] < 0.0000000001;
+}
+assert_eq(_eb_rounded(0) + _eb_rounded(1) + _eb_rounded(2) + _eb_rounded(3), 4,
+  "... and along u, and for a patch twisted by rounding alone: never below what rounding left, nor above 10^-10");
+# Each term of the quotient's bound counts: nine surfaces of one span, each with the second derivative (which: 0 uu,
+# 1 uv, 2 vv) whose bound would be too small without one term. Their points lie in the plane z = 0. A row: degrees p
+# and q, which, the longest exact length at 25 places (Python Fractions, rounded down), then x, y and the weight of
+# each point.
+var _eb_term: f64[279] = {
+    # without ws rho in su it would be 0.000165 of the length
+    1.0, 1.0, 0.0, 8854031698.140455,
+    -1.0, -1.0, 32.0, 0.0, 3.0, 0.00390625, -1.0, 2.0, 0.015625,
+    -1.0, -1.0, 128.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    # without 2 ws su it would be 0 of the length
+    1.0, 1.0, 0.0, 67.88225099390856,
+    -2.0, -1.0, 0.5, 3.0, 0.0, 0.5, 0.0, -3.0, 2.0,
+    1.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    # without wss rho it would be 0.859 of the length
+    2.0, 2.0, 0.0, 132.2422020385323,
+    -3.0, -3.0, 1.0, 3.0, -3.0, 2.0, -1.0, -1.0, 2.0,
+    1.0, -3.0, 2.0, -1.0, 0.0, 1.0, 0.0, -2.0, 2.0,
+    1.0, 3.0, 1.0, 2.0, -3.0, 2.0, 3.0, 0.0, 1.0,
+    # without ws sv it would be 0.000122 of the length
+    1.0, 1.0, 1.0, 99659.98129640603,
+    2.0, 3.0, 256.0, 1.0, -2.0, 256.0, 3.0, -3.0, 0.015625,
+    3.0, -2.0, 0.015625, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    # without wt su it would be 0.000244 of the length
+    1.0, 1.0, 1.0, 44115.270100045855,
+    2.0, -2.0, 0.03125, 1.0, 3.0, 256.0, 0.0, 0.0, 0.03125,
+    1.0, 0.0, 256.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    # without wst rho it would be 0.771 of the length
+    2.0, 2.0, 1.0, 152.0526224699857,
+    -3.0, -1.0, 1.0, 1.0, 1.0, 2.0, 2.0, -1.0, 1.0,
+    2.0, 3.0, 2.0, 2.0, 1.0, 1.0, 3.0, 1.0, 2.0,
+    0.0, 3.0, 1.0, 2.0, 1.0, 2.0, 0.0, 0.0, 1.0,
+    # without wt rho in sv it would be 0.000724 of the length
+    1.0, 1.0, 2.0, 214800742.41873932,
+    -3.0, 2.0, 0.0078125, 2.0, -2.0, 32.0, 2.0, -2.0, 16.0,
+    0.0, -2.0, 0.0078125, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    # without 2 wt sv it would be 0 of the length
+    1.0, 1.0, 2.0, 112.0,
+    -1.0, -3.0, 0.5, -1.0, -2.0, 4.0, 1.0, 2.0, 0.5,
+    1.0, 1.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    # without wtt rho it would be 0.855 of the length
+    2.0, 2.0, 2.0, 130.91982279242512,
+    3.0, 3.0, 0.5, -1.0, 2.0, 1.0, 2.0, -3.0, 0.5,
+    -2.0, 0.0, 1.0, -2.0, 1.0, 1.0, -3.0, -1.0, 1.0,
+    -1.0, 0.0, 0.5, -1.0, -3.0, 0.5, 0.0, -1.0, 1.0
+};
+fn _eb_terms_short() {
+    var short = 0;
+    var k: f64[12];
+    var p: f64[27];
+    var w: f64[9];
+    for (var i = 0; i < 9; i = i + 1) {
+        var e = &_eb_term + i * 31 * 8;
+        var du = f64_to(load64(e));
+        var dv = f64_to(load64(e + 8));
+        var which = f64_to(load64(e + 16));
+        var want: f64 = load64(e + 24);
+        for (var j = 0; j < (du + 1) * (dv + 1); j = j + 1) {
+            _eb_set(&p + 24 * j, load64(e + 32 + 24 * j), load64(e + 40 + 24 * j), 0.0);
+            w[j] = load64(e + 48 + 24 * j);
+        }
+        _eb_ends(&k, du);
+        _eb_ends(&k + 48, dv);
+        var t, c = bspline_surface_init(&_eb_s, du, dv, &p, &w, du + 1, dv + 1, &k, 2 * du + 2, &k + 48, 2 * dv + 2);
+        if (is_err_result(t) == 1 || _eb_bound2(0.0, 1.0, 0.0, 1.0) != 0) { return 0 - 1; }
+        if (_eb_b[which] < want) { short = short + 1; }
+    }
+    return short;
+}
+assert_eq(_eb_terms_short(), 0,
+  "nine surfaces that each need another term of the bound: none below the exact length");
+
+fn _eb_one_point() {
+    for (var i = 0; i < 3; i = i + 1) { _eb_set(&_eb_tp + 24 * i, 0.7, 0.1, 9.3); }
+    return _eb_curve(2, &_eb_tp, &_eb_arcw, 3, &_eb_k2) == 0 && _eb_bound1(0.0, 1.0) == 0 && _eb_b[0] == 0.0;
+}
+assert_eq(_eb_one_point(), 1, "all points in one place: 0");
+# Corners: a knot as often as the degree, inside the range, is counted.
+var _eb_ck: f64[10];
+fn _eb_corners() {
+    _eb_set(&_eb_ck, 0.0, 0.0, 0.0);
+    _eb_set(&_eb_ck + 24, 1.0, 1.0, 2.0);
+    _eb_set(&_eb_ck + 48, 3.0, 3.0, 3.0);
+    for (var i = 0; i < 18; i = i + 1) { _eb_bp[i] = f64_from((i * i) % 5); }
+    return _eb_curve(2, &_eb_bp, 0, 6, &_eb_ck);
+}
+assert_eq(_eb_corners(), 0, "knots 0 0 0 1 1 2 3 3 3, degree 2");
+assert_eq(_eb_bound1(0.5, 2.5), 1,
+  "one place in 0.5 to 2.5 where there may be a corner: 1, not 2, where the knot is single");
+assert_eq(_eb_bound1(1.0, 2.5), 0, "none from 1 on: it is the range's end");
+assert_eq(_eb_bound1(0.0, 1.0), 0, "none up to 1");
+
+fn _eb_triple() {
+    _eb_set(&_eb_ck, 0.0, 0.0, 0.0);
+    _eb_set(&_eb_ck + 24, 1.0, 1.0, 1.0);
+    _eb_set(&_eb_ck + 48, 3.0, 3.0, 3.0);
+    var t, e = bspline_surface_init(&_eb_s, 2, 2, &_eb_bp, 0, 6, 6, &_eb_ck, 9, &_eb_ck, 9);
+    return _eb_curve(2, &_eb_bp, 0, 6, &_eb_ck) + _me_code(t, e);
+}
+assert_eq(_eb_triple(), 0, "knots 0 0 0 1 1 1 3 3 3: two pieces that need not meet");
+assert_eq(_eb_bound1(0.5, 2.5), 1, "... one place, though the knot is there three times");
+assert_eq(_eb_bound2(0.5, 2.5, 0.5, 2.5), 2, "a surface with such knots both ways: one along u and one along v");
+assert_eq(_eb_bound2(0.5, 2.5, 0.5, 1.0), 1, "... and one where the box has only that along u");
+
+# The patch (u, v, u v) over boxes of its own, and the parabolas above along u: every span of the box is looked at.
+fn _eb_twisted() {
+    var p: f64[12];
+    for (var i = 0; i < 4; i = i + 1) {
+        _eb_set(&p + 24 * i, f64_from(i / 2), f64_from(i % 2), f64_from((i / 2) * (i % 2)));
+    }
+    var t, e = bspline_surface_init(&_eb_s, 1, 1, &p, 0, 2, 2, &_eb_k1, 4, &_eb_k1, 4);
+    return _me_code(t, e) == 0 && _eb_bound2(0.25, 0.5, 0.5, 0.625) == 0 && _eb_just(_eb_b[1], 1.0, _eb_tight)
+    && _eb_b[0] == 0.0 && _eb_b[2] == 0.0;
+}
+assert_eq(_eb_twisted(), 1, "(u, v, u v) over a quarter by an eighth: 1 for uv and nothing else");
+fn _eb_steps_u() {
+    _eb_steps();
+    var t, e = bspline_surface_init(&_eb_s, 2, 0, &_eb_qp, 0, 5, 1, &_eb_qk, 8, &_eb_k1 + 8, 2);
+    return _me_code(t, e) == 0 && _eb_bound2(0.0, 3.0, 0.0, 1.0) == 0 && _eb_just(_eb_b[0], 10.0, _eb_tight)
+    && _eb_b[1] == 0.0 && _eb_b[2] == 0.0;
+}
+assert_eq(_eb_steps_u(), 1, "the three parabolas along u, one point along v: 10, and 0 where there is no degree");
+# A parabola that bends 2 * 2^1000 along one axis and has size 1 along the others.
+fn _eb_one_axis(axis) {
+    for (var i = 0; i < 3; i = i + 1) { _eb_set(&_eb_tp + 24 * i, f64_from(i), f64_from(i), f64_from(i)); }
+    _eb_tp[6 + axis] = _bs_ldexp(1.0, 1000);
+    return _eb_curve(2, &_eb_tp, 0, 3, &_eb_k2) == 0 && _eb_bound1(0.0, 1.0) == 0
+    && _eb_just(_eb_b[0], _bs_ldexp(1.0, 1001), _eb_tight);
+}
+assert_eq(_eb_one_axis(0) + _eb_one_axis(1) + _eb_one_axis(2), 3, "a bend of 2^1001 along x, y or z");
+# The quarter circle over knots from 8 to 9, and a parabola whose whole range is two neighbouring numbers.
+fn _eb_moved_knots() {
+    var k: f64[6];
+    for (var i = 0; i < 6; i = i + 1) { k[i] = _eb_k2[i] + 8.0; }
+    return _eb_curve(2, &_eb_arc, &_eb_arcw, 3, &k) == 0 && _eb_bound1(8.0, 8.0) == 0 && _eb_just(_eb_b[0], 4.0, 1.02);
+}
+assert_eq(_eb_moved_knots(), 1, "the quarter circle from 8 to 9: at 8 the bound is 4, within 2 %, as at 0");
+fn _eb_least_span() {
+    var k: f64[6];
+    for (var i = 0; i < 6; i = i + 1) { k[i] = 1.0 + _bs_ldexp(_eb_k2[i], 0 - 52); }
+    for (var i = 0; i < 3; i = i + 1) { _eb_set(&_eb_tp + 24 * i, f64_from(i / 2), 0.0, 0.0); }
+    return _eb_curve(2, &_eb_tp, 0, 3, &k) == 0 && _eb_bound1(1.0, 1.0) == 0
+    && _eb_just(_eb_b[0], _bs_ldexp(2.0, 104), _eb_tight);
+}
+assert_eq(_eb_least_span(), 1, "from 1 to the next number: the bound at 1 is that of the whole span, 2 * 2^104");
+
+# Surfaces. 2 along u and nothing else for the cylinder; for the ball |Suu| = X(v) 4 / (1 + u^2)^(3/2), |Svv| the
+# same of v alone, |Suv| = |X'(v)| 2 / (1 + u^2).
+_eb_turned(0.0, 1);
+assert_eq(_eb_bound2(0.0, 0.0, 0.0, 1.0) == 0 && _eb_just(_eb_b[0], 8.0, 1.02), 1,
+  "a cylinder of radius 2 at u = 0 bends 8 along u");
+assert_eq(_eb_b[1] < 0.00000001 && _eb_b[2] < 0.00000001, 1, "... and, but for 10^-8, not otherwise");
+fn _eb_ball_bad(n, by: f64) {
+    if (_eb_turned(0.0, 0) != 0) { return 0 - 1; }
+    var bad = 0;
+    for (var i = 0; i < n; i = i + 1) {
+        for (var j = 0; j < n; j = j + 1) {
+            var u0: f64 = f64_from(i) / f64_from(n);
+            var u1: f64 = f64_from(i + 1) / f64_from(n);
+            var v0: f64 = f64_from(j) / f64_from(n);
+            var v1: f64 = f64_from(j + 1) / f64_from(n);
+            if (_eb_bound2(u0, u1, v0, v1) != 0) { return 0 - 1; }
+            var uu: f64 = _eb_cx(v0, 0) * _eb_len2(u0);
+            var vv: f64 = _eb_len2(v0);
+            # 4 v / (1 + v^2)^2 is greatest at v = 1 / sqrt(3)
+            var vm: f64 = 0.57735;
+            if (vm < v0) { vm = v0; }
+            if (v1 < vm) { vm = v1; }
+            var uv: f64 = f64_abs(_eb_cx(vm, 1)) * 2.0 / (1.0 + u0 * u0);
+            var o: f64 = 0.999999999999999;
+            if (_eb_b[0] < uu * o || _eb_b[1] < uv * o || _eb_b[2] < vv * o) { bad = bad + 1; }
+            # the bounds of uv and uu fall to 0 at an edge of the ball: compared with the greatest anywhere
+            if (_eb_b[0] > uu * by + by - 1.0 || _eb_b[1] > uv * by + by - 1.0 || _eb_b[2] > vv * by) {
+                bad = bad + 1000;
+            }
+        }
+    }
+    return bad;
+}
+assert_eq(_eb_ball_bad(1, 32.0), 0, "a ball in one piece: none of the three too small, none over 32 times");
+assert_eq(_eb_ball_bad(8, 1.5), 0, "in 8 by 8: within 50 %");
+assert_eq(_eb_ball_bad(40, 1.1), 0, "in 40 by 40: within 10 %");
+# The theorem it is for, on the ball: a triangle of half a piece is nowhere farther than the bounds say from the
+# places at the same parameters.
+fn _eb_flat_enough(n) {
+    _eb_turned(0.0, 0);
+    var a: f64[18];
+    var b: f64[18];
+    var c: f64[18];
+    var m: f64[18];
+    var bad = 0;
+    var l: f64 = 1.0 / f64_from(n);
+    for (var i = 0; i < n; i = i + 1) {
+        for (var j = 0; j < n; j = j + 1) {
+            var u: f64 = f64_from(i) * l;
+            var v: f64 = f64_from(j) * l;
+            var k = _eb_bound2(u, u + l, v, v + l);
+            var t0, e0 = bspline_surface_derivs(&_eb_s, u, v, 0, 0, &a);
+            var t1, e1 = bspline_surface_derivs(&_eb_s, u + l, v, 0, 0, &b);
+            var t2, e2 = bspline_surface_derivs(&_eb_s, u, v + l, 0, 0, &c);
+            var far: f64 = l * l * (_eb_b[0] + 2.0 * _eb_b[1] + _eb_b[2]) * 0.125;
+            for (var x = 0; x <= 4; x = x + 1) {
+                for (var y = 0; x + y <= 4; y = y + 1) {
+                    var p: f64 = f64_from(x) * 0.25;
+                    var q: f64 = f64_from(y) * 0.25;
+                    var t3, e3 = bspline_surface_derivs(&_eb_s, u + p * l, v + q * l, 0, 0, &m);
+                    var s: f64 = 0.0;
+                    for (var z = 0; z < 3; z = z + 1) {
+                        var d: f64 = m[z] - (a[z] + p * (b[z] - a[z]) + q * (c[z] - a[z]));
+                        s = s + d * d;
+                    }
+                    if (f64_sqrt(s) > far) { bad = bad + 1; }
+                }
+            }
+        }
+    }
+    return bad;
+}
+assert_eq(_eb_flat_enough(8), 0, "triangles on the ball: no place of the surface farther than the bounds allow");
+assert_eq(_eb_flat_enough(1), 0, "... one over the whole of it too");
+fn _eb_deg31_bound() {
+    if (_eb_deg31() < 0) { return 0; }
+    if (_eb_bound2(0.0, 1.0, 0.25, 0.75) != 0) { return 0; }
+    return _eb_b[0] < 0.0000001 && _eb_just(_eb_b[1], 1.0, 1.0000001) && _eb_b[2] < 0.0000001;
+}
+assert_eq(_eb_deg31_bound(), 1, "(u, v, u v) at degree 31: 1 for uv, and under 10^-7 for the others");
+# The bound of a surface scaled by powers of two is the bound scaled: raised as it is, never below.
+fn _eb_bound_scaled(ep, ew, ek) {
+    var p: f64[72];
+    var w: f64[24];
+    var ku: f64[10];
+    var kv: f64[7];
+    for (var i = 0; i < 72; i = i + 1) { p[i] = _bs_ldexp(load64(&_eb_fp + 8 * i), ep); }
+    for (var i = 0; i < 24; i = i + 1) { w[i] = _bs_ldexp(load64(&_eb_fw + 8 * i), ew); }
+    for (var i = 0; i < 10; i = i + 1) { ku[i] = _bs_ldexp(load64(&_eb_fku + 8 * i), ek); }
+    for (var i = 0; i < 7; i = i + 1) { kv[i] = _bs_ldexp(load64(&_eb_fkv + 8 * i), ek); }
+    var t, e = bspline_surface_init(&_eb_s, 3, 2, &p, &w, 6, 4, &ku, 10, &kv, 7);
+    return _eb_bound2(ku[3], ku[6], kv[2], kv[4]);
+}
+assert_eq(_eb_bound_scaled(0, 0, 0), 0, "the surface of full mantissas, all four spans");
+var _eb_b0: f64[3];
+for (var i = 0; i < 3; i = i + 1) { _eb_b0[i] = _eb_b[i]; }
+# each at least as long as at the four places whose exact derivatives are above
+fn _eb_covers() {
+    for (var i = 0; i < 4; i = i + 1) {
+        for (var m = 0; m < 3; m = m + 1) {
+            var s: f64 = 0.0;
+            for (var c = 0; c < 3; c = c + 1) {
+                var x: f64 = load64(&_eb_fx + (18 * i + 9 + 3 * m + c) * 8);
+                s = s + x * x;
+            }
+            if (_eb_b0[m] < f64_sqrt(s)) { return 0; }
+        }
+    }
+    return 1;
+}
+assert_eq(_eb_covers(), 1, "... none below the exact lengths at the four places");
+fn _eb_same_scaled(ep, ew, ek) {
+    if (_eb_bound_scaled(ep, ew, ek) != 0) { return 0; }
+    for (var m = 0; m < 3; m = m + 1) {
+        if (_me_off(_bs_ldexp(_eb_b[m], 2 * ek - ep), _eb_b0[m], _eb_b0[m]) > 64) { return 0; }
+    }
+    return 1;
+}
+assert_eq(_eb_same_scaled(1000, 0, 200), 1,
+  "points times 2^1000 over knots times 2^200: the bound by the same power");
+assert_eq(_eb_same_scaled(0 - 950, 1000, 0), 1, "points times 2^-950, weights times 2^1000: the same");
+# A second derivative of 3 * 2^-1074 and less: rounded up among the last numbers there are.
+fn _eb_tiny_bound(ek) {
+    _eb_set(&_eb_tp, 0.0, 0.0, 0.0);
+    _eb_set(&_eb_tp + 24, 1.0, 0.0, 0.0);
+    _eb_set(&_eb_tp + 48, 2.0, 1.0, 0.0);
+    var k: f64[6];
+    _eb_ends(&k, 2);
+    for (var i = 3; i < 6; i = i + 1) { k[i] = _bs_ldexp(1.0, ek); }
+    if (_eb_curve(2, &_eb_tp, 0, 3, &k) != 0) { return 0 - 1; }
+    if (_eb_bound1(0.0, k[5]) != 0) { return 0 - 1; }       # |C''| = 2 / 2^(2 ek)
+    return load64(&_eb_b);
+}
+assert_eq(_eb_tiny_bound(537) >= 2 && _eb_tiny_bound(537) < 8, 1, "a bound of 2 * 2^-1074 stays at least that");
+assert_eq(_eb_tiny_bound(700) >= 1 && _eb_tiny_bound(700) < 4, 1, "one below the least number there is isn't 0");
+
+# ----------------------------------------------------------------
+test_group("bspline: memory");
+# ----------------------------------------------------------------
+fn _eb_heap() {
+    var a0 = alloc_used();
+    _eb_turned(3.0, 0);
+    var k = _eb_bound2(0.1, 0.9, 0.2, 0.3);
+    var t, e = bspline_surface_derivs(&_eb_s, 0.1, 0.2, 0, 0, &_eb_out);
+    _eb_curve(2, &_eb_arc, &_eb_arcw, 3, &_eb_k2);
+    k = _eb_bound1(0.1, 0.2) + _eb_at(0.5, 0);
+    return alloc_used() - a0;
+}
+assert_eq(_eb_heap(), 0, "no call takes heap");
+# What lies behind the 9, 18, 1 and 3 numbers written stays.
+fn _eb_behind() {
+    _eb_heap();
+    var g: i64[24];
+    for (var i = 0; i < 24; i = i + 1) { g[i] = 77; }
+    var t, e = bspline_curve_derivs(&_eb_c, 0.5, 0, &g);
+    if (g[8] == 77 || g[9] != 77) { return 0; }
+    var t2, e2 = bspline_curve_second_bound(&_eb_c, 0.5, 0.6, &g + 80);
+    if (g[10] == 77 || g[11] != 77 || g[9] != 77) { return 0; }
+    for (var i = 0; i < 24; i = i + 1) { g[i] = 77; }
+    var t3, e3 = bspline_surface_derivs(&_eb_s, 0.5, 0.5, 0, 0, &g);
+    if (g[17] == 77 || g[18] != 77) { return 0; }
+    var t4, e4 = bspline_surface_second_bound(&_eb_s, 0.5, 0.6, 0.5, 0.6, &g + 160);
+    return g[19] == 77 && g[22] != 77 && g[23] == 77;
+}
+assert_eq(_eb_behind(), 1, "each writes its 9, 1, 18 and 3 numbers, and nothing behind them");
+
+var r = assert_summary();
+# Clamp before exiting: assert_summary() returns the raw failure COUNT, and a wait
+# status is only 8 bits — an unclamped 256 / 512 / 768 failures would wrap to status 0 and
+# score PASS. Any failure at all becomes status 1.
+if (r > 0) { r = 1; }
+sys_exit_group(r);

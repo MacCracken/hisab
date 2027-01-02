@@ -86795,3 +86795,1016 @@ public fn glam_mat4d_transform_point3(out, m: *HMat4d, p: *HVec3d) {
     if (nb != 0) { _vg_canon64(out, 3, nb); }
     return out;
 }
+
+# --- bspline.cyr ---
+
+# bspline.cyr -- B-spline curves and surfaces, with and without weights: the place, the first and second
+#                derivatives, and an upper bound for the second ones
+# Usage: shipped inside dist/hisab.cyr; in-tree, include "src/bspline.cyr" after what it requires
+# Requires: src/error.cyr, src/f64_util.cyr (stdlib resolves via cyrius.cyml [deps])
+#
+# Asked for by nomi, whose exact solids have B-spline faces
+# (docs/development/issues/2027-01-01-curved-surfaces-and-directions-of-a-curve.md). calc_bspline and calc_nurbs
+# give one point of a curve, in new memory for each call; this module gives the derivatives too, and surfaces.
+#
+# HOW IT IS USED. The caller keeps flat arrays of f64 and a record:
+#
+#     var s: BsplineSurface;
+#     var t, e = bspline_surface_init(&s, 2, 2, &points, &weights, 3, 3, &knots_u, 6, &knots_v, 6);
+#     ...                                                      # once: everything in the arrays is checked here
+#     var t2, e2 = bspline_surface_derivs(&s, u, v, BSPLINE_AFTER, BSPLINE_AFTER, &out);    # many times
+#
+# The record holds the arrays' addresses, not their contents, so they stay where they are, unchanged, while it
+# is in use. After bspline_*_init nothing is written but the caller's `out`: no heap, no global, so any number of
+# threads may share one record. Every result is additions, multiplications, divisions and square roots of f64,
+# each rounded on its own, so it has the same bits on every target.
+#
+# WHAT IT COMPUTES. C(t) = sum N_i(t) w_i P_i / sum N_i(t) w_i, and S(u, v) likewise over the products
+# N_i(u) N_j(v): Piegl and Tiller, The NURBS Book, 2nd edition, Springer 1997, chapters 2 to 4. The basis functions
+# and their derivatives come from the recurrence of its section 2.5, the quotient's derivatives from equations
+# 4.8 and 4.20. Two things are done otherwise:
+#   - The points are taken relative to the one that weighs most at the place asked for, and it is added at the
+#     end. A derivative does not change when a surface is moved, so it has no error that grows with the distance
+#     from the origin, and where one basis function is 1 (a clamped end) the place is that point, bit for bit.
+#   - Parameters are counted in widths of the knot span, so no power of a narrow span overflows on the way.
+
+# The sides of a knot, for the derivatives: as seen from greater parameters, or from smaller ones. They differ
+# only at a knot that is repeated often enough for the derivative to jump there.
+public enum BsplineSide {
+    BSPLINE_AFTER = 0;
+    BSPLINE_BEFORE = 1;
+}
+
+# The greatest degree taken. Every working array is on the stack, and this is what sizes them. Open CASCADE, which
+# writes many of the STEP files there are, stops at 25 (Geom_BSplineSurface::MaxDegree).
+public enum BsplineLimit {
+    BSPLINE_DEGREE_MAX = 31;
+}
+
+# What bspline_curve_init fills, and bspline_surface_init. Read it, and let nothing but them write it. `plain` is 1
+# when every number is in the middle of f64's range, where no step can overflow or flush (_bs_check_points has the
+# limits).
+public struct BsplineCurve { degree; points; knots: *f64; ctrl: *f64; weights: *f64; plain; }
+public struct BsplineSurface {
+    degree_u;
+    degree_v;
+    points_u;
+    points_v;
+    knots_u: *f64;
+    knots_v: *f64;
+    ctrl: *f64;
+    weights: *f64;
+    plain;
+}
+
+enum _BsConst {
+    _BS_EXP = 0x7FF0_0000_0000_0000;        # the exponent field: a mask
+    _BS_ABS = 0x7FFF_FFFF_FFFF_FFFF;        # the magnitude: a mask
+    _BS_ROW = 32;                           # words from one array of basis functions to the next
+    _BS_COUNT_MAX = 1099511627776;          # 2^40: no array holds more, and no product of two counts wraps
+    # Coordinates and knots stay below this, so that no difference of two, and no sum of three, overflows.
+    _BS_BIG = 0x7FC0_0000_0000_0000;        # 2^1021
+    _BS_UP40 = 0x3FF0_0000_0000_1000;       # 1 + 2^-40
+}
+
+# ================================================================
+# 1. What a record takes
+# ================================================================
+
+# Internal: 1 when the magnitude bits m are 0 or from 2^lo up to 2^hi.
+fn _bs_within(m, lo, hi) {
+    if (m == 0) { return 1; }
+    if (m < ((lo + 1023) << 52) || m > ((hi + 1023) << 52)) { return 0; }
+    return 1;
+}
+
+# Internal: the knots of one direction. 1 when they are plain (each at most 2^50, each span at least 2^-50), 0 when
+# they are only right, or an HSB_ERR_* below 0.
+fn _bs_check_knots(degree, n, knots: *f64, n_knots) {
+    if (degree < 0 || degree > BSPLINE_DEGREE_MAX || knots == 0) { return HSB_ERR_INVALID_INPUT; }
+    if (n < degree + 1 || n > _BS_COUNT_MAX || n_knots != n + degree + 1) { return HSB_ERR_INVALID_INPUT; }
+    var plain = 1;
+    for (var i = 0; i < n_knots; i = i + 1) {
+        var m = load64(knots + i) & _BS_ABS;
+        if (m >= _BS_EXP) { return HSB_ERR_INVALID_INPUT; }
+        if (m >= _BS_BIG) { return HSB_ERR_OUT_OF_RANGE; }
+        if (_bs_within(m, 0 - 1100, 50) == 0) { plain = 0; }
+        if (i > 0) {
+            var gap: f64 = knots[i] - knots[i - 1];
+            if (gap < 0.0) { return HSB_ERR_INVALID_INPUT; }
+            if (_bs_within(load64(&gap) & _BS_ABS, 0 - 50, 60) == 0) { plain = 0; }
+        }
+    }
+    if (knots[degree] < knots[n]) { return plain; }
+    return HSB_ERR_INVALID_INPUT;
+}
+
+# Internal: the n points and their weights. 1 when they are plain (a coordinate 0 or from 2^-200 to 2^200, a
+# weight from 2^-100 to 2^100), 0 when they are only right, or an HSB_ERR_* below 0.
+fn _bs_check_points(ctrl, weights: *f64, n) {
+    if (ctrl == 0) { return HSB_ERR_INVALID_INPUT; }
+    var plain = 1;
+    for (var i = 0; i < 3 * n; i = i + 1) {
+        var m = load64(ctrl + i * 8) & _BS_ABS;
+        if (m >= _BS_EXP) { return HSB_ERR_INVALID_INPUT; }
+        if (m >= _BS_BIG) { return HSB_ERR_OUT_OF_RANGE; }
+        if (_bs_within(m, 0 - 200, 200) == 0) { plain = 0; }
+    }
+    if (weights == 0) { return plain; }
+    for (var j = 0; j < n; j = j + 1) {
+        var w = load64(weights + j);
+        if (w <= 0 || w >= _BS_EXP) { return HSB_ERR_INVALID_INPUT; }       # 0, below 0, infinite or NaN, by the bits
+        if (_bs_within(w, 0 - 100, 100) == 0) { plain = 0; }
+    }
+    return plain;
+}
+
+# Makes a record of a B-spline curve, and checks all of it once.
+# c: the caller's BsplineCurve. degree: 0 to BSPLINE_DEGREE_MAX. ctrl: n_points control points, 3 f64 each.
+# weights: n_points f64 above 0, or 0 for a curve without weights. knots: n_knots = n_points + degree + 1 f64, none
+# below the one before it, each repeated as often as it counts; the curve runs from knots[degree] to
+# knots[n_points], which must not be equal.
+# Returns Ok(0). Err(HSB_ERR_INVALID_INPUT): a degree or a count that doesn't fit the others, knots that go back or
+# span nothing, a weight of 0 or below, a number that isn't one, or a missing array.
+# Err(HSB_ERR_OUT_OF_RANGE): a knot or a coordinate of 2^1021 or more. After an Err the record is all 0, and the other
+# functions refuse it. The arrays are not copied: keep them as they are while the record is used.
+# [measured: tests/modules_e.tcyr, group "bspline: what a record refuses"]
+#must_use
+public fn bspline_curve_init(c: *BsplineCurve, degree, ctrl, weights, n_points, knots, n_knots) {
+    if (c == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    memset(c, 0, sizeof(BsplineCurve));
+    var k = _bs_check_knots(degree, n_points, knots, n_knots);
+    if (k < 0) { return Err(k); }
+    var p = _bs_check_points(ctrl, weights, n_points);
+    if (p < 0) { return Err(p); }
+    c.degree = degree;
+    c.points = n_points;
+    c.knots = knots;
+    c.ctrl = ctrl;
+    c.weights = weights;
+    c.plain = k & p;
+    return Ok(0);
+}
+
+# Makes a record of a B-spline surface, and checks all of it once: bspline_curve_init with two directions.
+# ctrl: n_u * n_v control points, 3 f64 each, point (i, j) at number i * n_v + j: all of the first row along v,
+# then the second. weights: as many f64 above 0 in the same order, or 0 for none. Each direction has its degree,
+# its count and its knots. Returns as bspline_curve_init does.
+# [measured: tests/modules_e.tcyr, group "bspline: what a record refuses"]
+#must_use
+public fn bspline_surface_init(s: *BsplineSurface, degree_u, degree_v, ctrl, weights, n_u, n_v,
+  knots_u, n_knots_u, knots_v, n_knots_v) {
+    if (s == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    memset(s, 0, sizeof(BsplineSurface));
+    var ku = _bs_check_knots(degree_u, n_u, knots_u, n_knots_u);
+    if (ku < 0) { return Err(ku); }
+    var kv = _bs_check_knots(degree_v, n_v, knots_v, n_knots_v);
+    if (kv < 0) { return Err(kv); }
+    if (n_v > _BS_COUNT_MAX / n_u) { return Err(HSB_ERR_INVALID_INPUT); }
+    var p = _bs_check_points(ctrl, weights, n_u * n_v);
+    if (p < 0) { return Err(p); }
+    s.degree_u = degree_u;
+    s.degree_v = degree_v;
+    s.points_u = n_u;
+    s.points_v = n_v;
+    s.knots_u = knots_u;
+    s.knots_v = knots_v;
+    s.ctrl = ctrl;
+    s.weights = weights;
+    s.plain = ku & kv & p;
+    return Ok(0);
+}
+
+# ================================================================
+# 2. Powers of two
+# ================================================================
+
+# Internal: x * 2^k for a finite x. Exact where the result is normal: no step on the way is then smaller than it.
+fn _bs_ldexp(x: f64, k): f64 {
+    var r: f64 = x;
+    while (k > 1000) {
+        r = f64_mul(r, 0x7E70_0000_0000_0000);      # 2^1000
+        k = k - 1000;
+    }
+    while (k < 0 - 1000) {
+        r = f64_mul(r, 0x0170_0000_0000_0000);      # 2^-1000
+        k = k + 1000;
+    }
+    var f: f64 = (k + 1023) << 52;
+    return r * f;
+}
+
+# Internal: the exponent e of a magnitude, 2^e <= |x| < 2^(e + 1); -1100 for 0.
+fn _bs_ilogb(m) {
+    if (m == 0) { return 0 - 1100; }
+    if (m >= 0x0010_0000_0000_0000) { return (m >> 52) - 1023; }
+    var e = 0 - 1075;
+    while (m != 0) {
+        m = m >> 1;
+        e = e + 1;
+    }
+    return e;
+}
+
+# ================================================================
+# 3. The basis functions
+# ================================================================
+
+# Internal: the span k that t is in, knots[k] < knots[k + 1], for a t from knots[p] to knots[n]. At a knot the span
+# after it, or with `before` the one before it; at the ends the only one there is. Halving, so n of any size is cheap.
+fn _bs_span(knots: *f64, p, n, t: f64, before) {
+    var strict = 0;
+    if (before == 1 && knots[p] < t) { strict = 1; }
+    if (knots[n] <= t) { strict = 1; }
+    var lo = p;
+    var hi = n;
+    while (hi - lo > 1) {
+        var mid = (lo + hi) / 2;
+        var on = 0;
+        if (strict == 1) {
+            if (knots[mid] < t) { on = 1; }
+        } else {
+            if (knots[mid] <= t) { on = 1; }
+        }
+        if (on == 1) { lo = mid; } else { hi = mid; }
+    }
+    return lo;
+}
+
+# Internal: the p + 1 basis functions that are not 0 on span k, at t: into b[0 ..], their first derivatives into
+# b[_BS_ROW ..] and the second into b[2 * _BS_ROW ..]. Derivatives are per width of the span, which is returned.
+# Each step takes a function of one degree apart into two of the next (The NURBS Book, 2.5); both parts are of one
+# sign, so a value's error stays a few roundings a degree. A derivative is a difference of two values of the degree
+# below (2.9).
+fn _bs_basis(knots: *f64, k, p, t: f64, b: *f64): f64 {
+    var h: f64 = knots[k + 1] - knots[k];
+    var d1: *f64 = b + _BS_ROW;
+    var d2: *f64 = b + 2 * _BS_ROW;
+    b[0] = 1.0;
+    d1[0] = 0.0;
+    d2[0] = 0.0;
+    for (var j = 1; j <= p; j = j + 1) {
+        var fj: f64 = f64_from(j);
+        var carry: f64 = 0.0;
+        var c1: f64 = 0.0;
+        var c2: f64 = 0.0;
+        for (var r = 0; r < j; r = r + 1) {
+            var lo: f64 = knots[k - j + r + 1];
+            var hi: f64 = knots[k + r + 1];
+            var d: f64 = hi - lo;
+            var x: f64 = b[r];
+            if (j >= p - 1) {
+                var c: f64 = fj * (h / d);
+                if (j == p) {
+                    var y2: f64 = c * d1[r];
+                    d2[r] = c2 - y2;
+                    c2 = y2;
+                }
+                var y1: f64 = c * x;
+                d1[r] = c1 - y1;
+                c1 = y1;
+            }
+            b[r] = carry + ((hi - t) / d) * x;
+            carry = ((t - lo) / d) * x;
+        }
+        b[j] = carry;
+        d1[j] = c1;
+        d2[j] = c2;
+    }
+    return h;
+}
+
+# Internal: which of the p + 1 basis functions at b is the greatest.
+fn _bs_heaviest(b: *f64, p) {
+    var at = 0;
+    for (var i = 1; i <= p; i = i + 1) { if (b[at] < b[i]) { at = i; } }
+    return at;
+}
+
+# ================================================================
+# 4. The control points that count at a place
+# ================================================================
+
+# Internal: n points from number `first` on, relative to the origin o, times their weights, 4 f64 each at row: (w x,
+# w y, w z, w). sh is 0, or four powers of two to multiply x, y, z and w by first. Without weights w is 1.
+fn _bs_row(s: *BsplineSurface, first, n, o: *f64, sh: *i64, row: *f64) {
+    var p: *f64 = s.ctrl + first * 3;
+    var ws: *f64 = s.weights;
+    for (var j = 0; j < n; j = j + 1) {
+        var x: f64 = p[0] - o[0];
+        var y: f64 = p[1] - o[1];
+        var z: f64 = p[2] - o[2];
+        var w: f64 = 1.0;
+        if (ws != 0) { w = ws[first + j]; }
+        if (sh != 0) {
+            x = _bs_ldexp(x, sh[0]);
+            y = _bs_ldexp(y, sh[1]);
+            z = _bs_ldexp(z, sh[2]);
+            w = _bs_ldexp(w, sh[3]);
+        }
+        if (ws != 0) {
+            x = x * w;
+            y = y * w;
+            z = z * w;
+        }
+        row[0] = x;
+        row[1] = y;
+        row[2] = z;
+        row[3] = w;
+        p = p + 3;
+        row = row + 4;
+    }
+    return 0;
+}
+
+# Internal: the four powers of two for _bs_row that bring the greatest |x|, |y|, |z| of the (p + 1)(q + 1) points,
+# relative to o, and the greatest weight to [1, 2): a surface of any size is worked on as one of size 1. Where
+# `same` is 1, x, y and z take one power between them, for the lengths of vectors.
+fn _bs_shifts(s: *BsplineSurface, first, p, q, o: *f64, same, sh: *i64) {
+    var m: i64[4];
+    m[0] = 0;
+    m[1] = 0;
+    m[2] = 0;
+    m[3] = 0;
+    for (var i = 0; i <= p; i = i + 1) {
+        for (var j = 0; j <= q; j = j + 1) {
+            var at = first + i * s.points_v + j;
+            var c: *f64 = s.ctrl + at * 3;
+            for (var a = 0; a < 3; a = a + 1) {
+                var y: f64 = c[a] - o[a];
+                var b = load64(&y) & _BS_ABS;
+                if (b > m[a]) { m[a] = b; }
+            }
+            if (s.weights != 0) {
+                var w = load64(s.weights + at);
+                if (w > m[3]) { m[3] = w; }
+            }
+        }
+    }
+    if (same == 1) {
+        if (m[1] > m[0]) { m[0] = m[1]; }
+        if (m[2] > m[0]) { m[0] = m[2]; }
+        m[1] = m[0];
+        m[2] = m[0];
+    }
+    for (var a = 0; a < 4; a = a + 1) {
+        sh[a] = 0;
+        if (m[a] != 0) { sh[a] = 0 - _bs_ilogb(m[a]); }
+    }
+    return 0;
+}
+
+# Internal: x * 2^e / (hu^i hv^j), for i + j <= 2. The widths' powers of two are put into the exponent, so nothing
+# on the way is out of range when the result is not.
+fn _bs_per_width(x: f64, e, hu: f64, hv: f64, i, j): f64 {
+    var eu = _bs_ilogb(load64(&hu));
+    var ev = _bs_ilogb(load64(&hv));
+    var mu: f64 = _bs_ldexp(hu, 0 - eu);
+    var mv: f64 = _bs_ldexp(hv, 0 - ev);
+    var d: f64 = 1.0;
+    for (var a = 0; a < i; a = a + 1) { d = d * mu; }
+    for (var b = 0; b < j; b = b + 1) { d = d * mv; }
+    return _bs_ldexp(x / d, e - i * eu - j * ev);
+}
+
+# ================================================================
+# 5. The place and its derivatives
+# ================================================================
+
+# Internal: S, Su, Sv, Suu, Suv, Svv at the spans ku and kv, whose basis functions are at bu and bv and whose widths
+# are hu and hv. A curve is a surface of one row, degree 0 along u. Returns 0, or HSB_ERR_OUT_OF_RANGE with out
+# untouched.
+fn _bs_place(s: *BsplineSurface, ku, kv, hu: f64, hv: f64, bu: *f64, bv: *f64, out: *f64) {
+    var p = s.degree_u;
+    var q = s.degree_v;
+    var nv = s.points_v;
+    var first = (ku - p) * nv + kv - q;
+    var o: f64[3];
+    var oc: *f64 = s.ctrl + (first + _bs_heaviest(bu, p) * nv + _bs_heaviest(bv, q)) * 3;
+    o[0] = oc[0];
+    o[1] = oc[1];
+    o[2] = oc[2];
+    var shifts: i64[4];
+    var sh = 0;
+    if (s.plain == 0) {
+        sh = &shifts;
+        _bs_shifts(s, first, p, q, &o, 0, sh);
+    }
+    # The sums over the weighted points: a[4 m + c], m = 0 .. 5 for the six derivatives, c = 0 .. 3 for x, y, z, w.
+    var a: f64[24];
+    for (var m = 0; m < 24; m = m + 1) { a[m] = 0.0; }
+    var row: f64[128];
+    for (var i = 0; i <= p; i = i + 1) {
+        _bs_row(s, first + i * nv, q + 1, &o, sh, &row);
+        var n0: f64 = bu[i];
+        var n1: f64 = bu[i + _BS_ROW];
+        var n2: f64 = bu[i + 2 * _BS_ROW];
+        for (var c = 0; c < 4; c = c + 1) {
+            var r0: f64 = 0.0;
+            var r1: f64 = 0.0;
+            var r2: f64 = 0.0;
+            for (var j = 0; j <= q; j = j + 1) {
+                var x: f64 = row[4 * j + c];
+                r0 = r0 + bv[j] * x;
+                r1 = r1 + bv[j + _BS_ROW] * x;
+                r2 = r2 + bv[j + 2 * _BS_ROW] * x;
+            }
+            a[c] = a[c] + n0 * r0;
+            a[8 + c] = a[8 + c] + n0 * r1;
+            a[20 + c] = a[20 + c] + n0 * r2;
+            if (p > 0) {
+                a[4 + c] = a[4 + c] + n1 * r0;
+                a[12 + c] = a[12 + c] + n2 * r0;
+                a[16 + c] = a[16 + c] + n1 * r1;
+            }
+        }
+    }
+    # The quotient: w S = A, so w Su = Au - wu S, w Suu = Auu - 2 wu Su - wuu S, w Suv = Auv - wu Sv - wv Su - wuv S.
+    var d: f64[18];
+    if (s.weights == 0) {
+        for (var m = 0; m < 6; m = m + 1) { for (var c = 0; c < 3; c = c + 1) { d[3 * m + c] = a[4 * m + c]; } }
+    } else {
+        var w: f64 = a[3];
+        for (var c = 0; c < 3; c = c + 1) {
+            var x: f64 = a[c] / w;
+            var xu: f64 = (a[4 + c] - a[7] * x) / w;
+            var xv: f64 = (a[8 + c] - a[11] * x) / w;
+            d[c] = x;
+            d[3 + c] = xu;
+            d[6 + c] = xv;
+            d[9 + c] = (a[12 + c] - 2.0 * a[7] * xu - a[15] * x) / w;
+            d[12 + c] = (a[16 + c] - a[7] * xv - a[11] * xu - a[19] * x) / w;
+            d[15 + c] = (a[20 + c] - 2.0 * a[11] * xv - a[23] * x) / w;
+        }
+    }
+    if (sh == 0) {
+        for (var c = 0; c < 3; c = c + 1) {
+            out[c] = o[c] + d[c];
+            out[3 + c] = d[3 + c] / hu;
+            out[6 + c] = d[6 + c] / hv;
+            out[9 + c] = d[9 + c] / (hu * hu);
+            out[12 + c] = d[12 + c] / (hu * hv);
+            out[15 + c] = d[15 + c] / (hv * hv);
+        }
+        return 0;
+    }
+    for (var c = 0; c < 3; c = c + 1) {
+        var e = 0 - shifts[c];
+        d[c] = o[c] + _bs_ldexp(d[c], e);
+        d[3 + c] = _bs_per_width(d[3 + c], e, hu, hv, 1, 0);
+        d[6 + c] = _bs_per_width(d[6 + c], e, hu, hv, 0, 1);
+        d[9 + c] = _bs_per_width(d[9 + c], e, hu, hv, 2, 0);
+        d[12 + c] = _bs_per_width(d[12 + c], e, hu, hv, 1, 1);
+        d[15 + c] = _bs_per_width(d[15 + c], e, hu, hv, 0, 2);
+    }
+    for (var m = 0; m < 18; m = m + 1) {
+        if ((load64(&d + m * 8) & _BS_EXP) == _BS_EXP) { return HSB_ERR_OUT_OF_RANGE; }
+    }
+    memcpy(out, &d, 144);
+    return 0;
+}
+
+# Internal: 0 when t is from knots[p] to knots[n] and `side` is a side, else the HSB_ERR_* to give.
+fn _bs_check_place(knots: *f64, p, n, t: f64, side) {
+    if (t != t || (side != BSPLINE_AFTER && side != BSPLINE_BEFORE)) { return HSB_ERR_INVALID_INPUT; }
+    if (t < knots[p] || knots[n] < t) { return HSB_ERR_OUT_OF_RANGE; }
+    return 0;
+}
+
+# The place on a curve at the parameter t, and its first and second derivatives by t: 9 f64 at out, x, y, z of each.
+# c: a record from bspline_curve_init. t: from knots[degree] to knots[n_points], the ends included. side: at a knot
+# where a derivative jumps, which one: BSPLINE_AFTER as seen from greater t, BSPLINE_BEFORE from smaller. At either
+# end of the range there is one only, and it is given whatever `side` says. The place: of a clamped end the first or
+# last control point, bit for bit, and elsewhere within a few units of 2^-53 of how far apart the degree + 1 control
+# points are that count there. The n-th derivative: that, times (2 degree / the span's width)^n, and more where
+# weights lie far apart. Returns Ok(0). Err(HSB_ERR_OUT_OF_RANGE): t is outside the range, or a derivative passes
+# the greatest f64. Err(HSB_ERR_INVALID_INPUT): t is NaN, `side` is neither, or the record is none. `out` is
+# untouched after an Err. Weights more than 2^400 apart within one span can lose the lesser ones' part.
+# [measured: tests/modules_e.tcyr, groups "bspline: curves by formula" and "bspline: against exact fractions"]
+#must_use
+public fn bspline_curve_derivs(c: *BsplineCurve, t: f64, side, out) {
+    if (c == 0 || out == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (c.ctrl == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var e = _bs_check_place(c.knots, c.degree, c.points, t, side);
+    if (e != 0) { return Err(e); }
+    var s: BsplineSurface;
+    _bs_of_curve(c, &s);
+    var bu: f64[96];
+    var bv: f64[96];
+    bu[0] = 1.0;
+    bu[_BS_ROW] = 0.0;
+    bu[2 * _BS_ROW] = 0.0;
+    var k = _bs_span(c.knots, c.degree, c.points, t, side);
+    var h: f64 = _bs_basis(c.knots, k, c.degree, t, &bv);
+    var d: f64[18];
+    e = _bs_place(&s, 0, k, 1.0, h, &bu, &bv, &d);
+    if (e != 0) { return Err(e); }
+    memcpy(out, &d, 24);
+    memcpy(out + 24, &d + 48, 24);
+    memcpy(out + 48, &d + 120, 24);
+    return Ok(0);
+}
+
+# Internal: a curve as a surface of one row along v.
+fn _bs_of_curve(c: *BsplineCurve, s: *BsplineSurface) {
+    s.degree_u = 0;
+    s.degree_v = c.degree;
+    s.points_u = 1;
+    s.points_v = c.points;
+    s.knots_u = 0;
+    s.knots_v = c.knots;
+    s.ctrl = c.ctrl;
+    s.weights = c.weights;
+    s.plain = c.plain;
+    return 0;
+}
+
+# The place on a surface at the parameters u and v, and its derivatives: 18 f64 at out, x, y, z of each of S, dS/du,
+# dS/dv, d2S/du2, d2S/du dv, d2S/dv2. s: a record from bspline_surface_init. u, v: inside the range of each
+# direction's knots, the ends included. side_u, side_v: as bspline_curve_derivs's `side`, for each direction. Errors
+# and accuracy are bspline_curve_derivs's, over the (degree_u + 1)(degree_v + 1) control points that count at the
+# place. dS/du x dS/dv is the surface's normal, and 0 where the surface comes to a point, as a ball does at its
+# poles.
+# [measured: tests/modules_e.tcyr, groups "bspline: cylinder, ball and ring" and "bspline: against exact fractions"]
+#must_use
+public fn bspline_surface_derivs(s: *BsplineSurface, u: f64, v: f64, side_u, side_v, out) {
+    if (s == 0 || out == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (s.ctrl == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var e = _bs_check_place(s.knots_u, s.degree_u, s.points_u, u, side_u);
+    var f = _bs_check_place(s.knots_v, s.degree_v, s.points_v, v, side_v);
+    if (f == HSB_ERR_INVALID_INPUT || e == 0) { e = f; }
+    if (e != 0) { return Err(e); }
+    var bu: f64[96];
+    var bv: f64[96];
+    var ku = _bs_span(s.knots_u, s.degree_u, s.points_u, u, side_u);
+    var kv = _bs_span(s.knots_v, s.degree_v, s.points_v, v, side_v);
+    var hu: f64 = _bs_basis(s.knots_u, ku, s.degree_u, u, &bu);
+    var hv: f64 = _bs_basis(s.knots_v, kv, s.degree_v, v, &bv);
+    e = _bs_place(s, ku, kv, hu, hv, &bu, &bv, out);
+    if (e != 0) { return Err(e); }
+    return Ok(0);
+}
+
+# ================================================================
+# 6. How far it can bend: an upper bound for the second derivatives
+# ================================================================
+#
+# A flat triangle over a piece of a surface is nowhere farther from it than
+#     (l^2 Muu + 2 l m Muv + m^2 Mvv) / 8
+# when the triangle's sides span at most l along u and m along v, and Muu, Muv and Mvv are upper bounds for the
+# lengths of the second derivatives there (Filip, Magedson and Markot 1986, Surface algorithms using bounds on
+# derivatives, Computer Aided Geometric Design 3). This section gives such bounds over a box of parameters.
+#
+# THE METHOD. On one knot span a surface is one polynomial, or a quotient of two, and the box is cut into such
+# pieces. The piece's points and weights are turned into those of a Bezier patch over the piece alone, by putting
+# its ends in as knots as often as the degree (_bs_restrict): each new point is a mean of old ones. In Bernstein's
+# basis a polynomial is nowhere longer than its longest coefficient, and the coefficients of a derivative are
+# differences of the patch's. Without weights that is all. With weights, let R = S - L, where L = O + G s + H t is a
+# surface linear in the piece's own parameters s and t that is close to S: it has no second derivatives, so those of
+# R are those of S. With A = w R, which is a polynomial again, one degree higher (_bs_level), differentiating twice
+# gives
+#     w Rs  = As  - ws R
+#     w Rss = Ass - 2 ws Rs - wss R
+#     w Rst = Ast - ws Rt - wt Rs - wst R
+# and each term is bounded by the products of its factors' bounds. Taking L out is what makes that close: R and its
+# slopes are what is left of S when its place, its size and its tilt are gone, so a tall cylinder is bounded as well
+# as a flat one, and as the piece shrinks they vanish beside Ass and Ast, and the bound comes down to the true
+# length.
+#
+# WHY IT IS NEVER TOO SMALL. Each coefficient is a chain of at most 10 (p + q) + 23 roundings from the control
+# points, with sums of magnitudes that are known: so each maximum is raised by that many 2^-53 of what the chain can
+# hold (`er` in _bs_peaks), and the result by 2^-40. On a flat surface this is all that is left: some 10^-12 of its
+# size, over a whole span.
+
+# Internal: turns the control points of one knot span into those of the Bezier patch over [a, b] inside it, in
+# place, along one direction: `lines` rows of deg + 1 entries of 4 f64, entries `step` f64 apart and rows `next`. k
+# is the span. Putting in a, deg times, leaves f(a, ..., a, U[k + 1], ...) in the polar form f; then b, deg times,
+# leaves f(a, ..., a, b, ..., b), which are the patch's points. Every step is a mean with both parts of one sign.
+fn _bs_restrict(net: *f64, lines, next, deg, step, knots: *f64, k, a: f64, b: f64) {
+    var lo: f64[1024];
+    var up: f64[1024];
+    var lb: f64[1024];
+    var ub: f64[1024];
+    for (var l = 1; l <= deg; l = l + 1) {
+        for (var m = 0; m <= deg - l; m = m + 1) {
+            var u0: f64 = knots[k - deg + m + l];
+            var u1: f64 = knots[k + m + 1];
+            lo[l * 32 + m] = (u1 - a) / (u1 - u0);
+            up[l * 32 + m] = (a - u0) / (u1 - u0);
+        }
+        for (var i = l; i <= deg; i = i + 1) {
+            var u2: f64 = knots[k + i - l + 1];
+            lb[l * 32 + i] = (u2 - b) / (u2 - a);
+            ub[l * 32 + i] = (b - a) / (u2 - a);
+        }
+    }
+    for (var r = 0; r < lines; r = r + 1) {
+        for (var l = 1; l <= deg; l = l + 1) {
+            for (var m = 0; m <= deg - l; m = m + 1) {
+                var e: *f64 = net + m * step;
+                var g: *f64 = e + step;
+                var c0: f64 = lo[l * 32 + m];
+                var c1: f64 = up[l * 32 + m];
+                e[0] = c0 * e[0] + c1 * g[0];
+                e[1] = c0 * e[1] + c1 * g[1];
+                e[2] = c0 * e[2] + c1 * g[2];
+                e[3] = c0 * e[3] + c1 * g[3];
+            }
+        }
+        for (var l = 1; l <= deg; l = l + 1) {
+            for (var i = deg; i >= l; i = i - 1) {
+                var e: *f64 = net + i * step;
+                var g: *f64 = e - step;
+                var c0: f64 = lb[l * 32 + i];
+                var c1: f64 = ub[l * 32 + i];
+                e[0] = c0 * g[0] + c1 * e[0];
+                e[1] = c0 * g[1] + c1 * e[1];
+                e[2] = c0 * g[2] + c1 * e[2];
+                e[3] = c0 * g[3] + c1 * e[3];
+            }
+        }
+        net = net + next;
+    }
+    return 0;
+}
+
+# Internal: entry number i of 0 .. deg, 4 f64, of the derivative along one direction of the patch net, brought back
+# to the patch's degree: (deg - i)(e[i + 1] - e[i]) + i (e[i] - e[i - 1]). `e` is the entry, its neighbours are
+# `step` f64 away.
+fn _bs_slope(e: *f64, i, deg, step, out: *f64) {
+    var f0: f64 = f64_from(i);
+    var f1: f64 = f64_from(deg - i);
+    for (var c = 0; c < 4; c = c + 1) {
+        var v: f64 = 0.0;
+        if (i < deg) { v = f1 * (e[c + step] - e[c]); }
+        if (i > 0) { v = v + f0 * (e[c] - e[c - step]); }
+        out[c] = v;
+    }
+    return 0;
+}
+
+# Internal: the squared length of (x, y, z) at v.
+fn _bs_square(v: *f64): f64 { return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; }
+
+# Internal: the greater of two lengths, none of them NaN.
+fn _bs_max(a: f64, b: f64): f64 {
+    if (a < b) { return b; }
+    return a;
+}
+
+# Internal: the deg + 1 basis functions of a Bezier curve at its middle, times 2^deg, into b: C(deg, i). Only
+# quotients of sums over them are used.
+fn _bs_middle(deg, b: *f64) {
+    b[0] = 1.0;
+    for (var i = 0; i < deg; i = i + 1) { b[i + 1] = b[i] * f64_from(deg - i) / f64_from(i + 1); }
+    return 0;
+}
+
+# Internal: the point that a row of deg + 1 entries of the patch, `step` f64 apart, has at its middle, into the 3
+# f64 at out.
+fn _bs_mean(e: *f64, deg, step, b: *f64, out: *f64) {
+    var s: f64[4];
+    for (var c = 0; c < 4; c = c + 1) {
+        s[c] = 0.0;
+        for (var i = 0; i <= deg; i = i + 1) { s[c] = s[c] + b[i] * e[i * step + c]; }
+    }
+    for (var c = 0; c < 3; c = c + 1) { out[c] = s[c] / s[3]; }
+    return 0;
+}
+
+# Internal: the patch `net` of degrees p and q less w L, into `up`, one degree higher in each direction whose degree
+# is not 0 (there L does not change, and nothing is raised). L is the linear surface through the patch's middle, G
+# from the middle of one side to that of the side across, and H likewise. A product of Bernstein polynomials of
+# degrees p and 1 has the coefficients (i / (p + 1)) a[i - 1] l1 + (1 - i / (p + 1)) a[i] l0.
+fn _bs_level(net: *f64, p, q, up: *f64) {
+    var w4 = 4 * (q + 1);
+    var bu: f64[32];
+    var bv: f64[32];
+    _bs_middle(p, &bu);
+    _bs_middle(q, &bv);
+    var g0: f64[3];
+    var g1: f64[3];
+    var h0: f64[3];
+    var h1: f64[3];
+    _bs_mean(net, q, 4, &bv, &g0);
+    _bs_mean(net + p * w4, q, 4, &bv, &g1);
+    _bs_mean(net, p, w4, &bu, &h0);
+    _bs_mean(net + 4 * q, p, w4, &bu, &h1);
+    # The middle: of every column's middle, with that middle's weight.
+    var o: f64[4];
+    for (var c = 0; c < 4; c = c + 1) {
+        o[c] = 0.0;
+        for (var i = 0; i <= p; i = i + 1) {
+            for (var j = 0; j <= q; j = j + 1) { o[c] = o[c] + bu[i] * bv[j] * net[i * w4 + 4 * j + c]; }
+        }
+    }
+    # L at the four corners, (0, 0), (0, 1), (1, 0) and (1, 1).
+    var l: f64[12];
+    for (var c = 0; c < 3; c = c + 1) {
+        var m: f64 = o[c] / o[3];
+        var g: f64 = (g1[c] - g0[c]) * 0.5;
+        var h: f64 = (h1[c] - h0[c]) * 0.5;
+        l[c] = m - g - h;
+        l[3 + c] = m - g + h;
+        l[6 + c] = m + g - h;
+        l[9 + c] = m + g + h;
+    }
+    var pu = p + (p > 0);
+    var qu = q + (q > 0);
+    for (var i = 0; i <= pu; i = i + 1) {
+        var fi: f64 = 0.0;
+        if (i > 0) { fi = f64_from(i) / f64_from(pu); }
+        for (var j = 0; j <= qu; j = j + 1) {
+            var fj: f64 = 0.0;
+            if (j > 0) { fj = f64_from(j) / f64_from(qu); }
+            up[0] = 0.0;
+            up[1] = 0.0;
+            up[2] = 0.0;
+            up[3] = 0.0;
+            for (var k = 0; k < 4; k = k + 1) {
+                var a = i - k / 2;
+                var b = j - k % 2;
+                if (a >= 0 && a <= p && b >= 0 && b <= q) {
+                    var f: f64 = fi;
+                    if (k < 2) { f = 1.0 - fi; }
+                    if (k % 2 == 1) { f = f * fj; } else { f = f * (1.0 - fj); }
+                    var e: *f64 = net + a * w4 + 4 * b;
+                    var w: f64 = e[3];
+                    up[0] = up[0] + f * (e[0] - w * l[3 * k]);
+                    up[1] = up[1] + f * (e[1] - w * l[3 * k + 1]);
+                    up[2] = up[2] + f * (e[2] - w * l[3 * k + 2]);
+                    up[3] = up[3] + f * w;
+                }
+            }
+            up = up + 4;
+        }
+    }
+    return 0;
+}
+
+# Internal: the bounds of |Ruu|, |Ruv| and |Rvv| by the piece's own parameters, for the patch `net` of degrees p and
+# q, into the three f64 at out. rat: whether the weights count. ea and ew: how much the coefficients of A and w can
+# be off.
+fn _bs_peaks(net: *f64, p, q, rat, ea: f64, ew: f64, out: *f64) {
+    var nu: f64[4356];                          # 33 x 33 entries of 4
+    var nv: f64[4356];
+    var w4 = 4 * (q + 1);
+    for (var i = 0; i <= p; i = i + 1) {
+        for (var j = 0; j <= q; j = j + 1) {
+            var at = i * w4 + 4 * j;
+            _bs_slope(net + at, i, p, w4, &nu + at * 8);
+            _bs_slope(net + at, j, q, 4, &nv + at * 8);
+        }
+    }
+    var least: f64 = net[3];
+    var far: f64 = 0.0;
+    var su: f64 = 0.0;
+    var sv: f64 = 0.0;
+    var suu: f64 = 0.0;
+    var suv: f64 = 0.0;
+    var svv: f64 = 0.0;
+    var wu: f64 = 0.0;
+    var wv: f64 = 0.0;
+    var wuu: f64 = 0.0;
+    var wuv: f64 = 0.0;
+    var wvv: f64 = 0.0;
+    var d: f64[4];
+    for (var i = 0; i <= p; i = i + 1) {
+        for (var j = 0; j <= q; j = j + 1) {
+            var at = i * w4 + 4 * j;
+            var n1: *f64 = &nu + at * 8;
+            var n2: *f64 = &nv + at * 8;
+            _bs_slope(n1, i, p, w4, &d);
+            suu = _bs_max(suu, _bs_square(&d));
+            wuu = _bs_max(wuu, f64_abs(d[3]));
+            _bs_slope(n2, j, q, 4, &d);
+            svv = _bs_max(svv, _bs_square(&d));
+            wvv = _bs_max(wvv, f64_abs(d[3]));
+            _bs_slope(n1, j, q, 4, &d);
+            suv = _bs_max(suv, _bs_square(&d));
+            wuv = _bs_max(wuv, f64_abs(d[3]));
+            if (rat == 1) {
+                var n0: *f64 = net + at;
+                var w: f64 = n0[3];
+                if (w < least) { least = w; }
+                far = _bs_max(far, _bs_square(n0) / (w * w));
+                su = _bs_max(su, _bs_square(n1));
+                sv = _bs_max(sv, _bs_square(n2));
+                wu = _bs_max(wu, f64_abs(n1[3]));
+                wv = _bs_max(wv, f64_abs(n2[3]));
+            }
+        }
+    }
+    # A slope's factors sum to at most 2 p in magnitude, so that is what it makes of an error.
+    var fp: f64 = 2.0 * f64_from(p);
+    var fq: f64 = 2.0 * f64_from(q);
+    suu = f64_sqrt(suu) + fp * fp * ea;
+    suv = f64_sqrt(suv) + fp * fq * ea;
+    svv = f64_sqrt(svv) + fq * fq * ea;
+    if (rat == 0) {
+        # A polynomial that is straight along a direction has no second derivative there, nor rounding to allow for.
+        if (p < 2) { suu = 0.0; }
+        if (q < 2) { svv = 0.0; }
+    } else {
+        far = f64_sqrt(far) + 2.0 * ea / least;
+        wu = wu + fp * ew;
+        wv = wv + fq * ew;
+        su = (f64_sqrt(su) + fp * ea + wu * far) / least;
+        sv = (f64_sqrt(sv) + fq * ea + wv * far) / least;
+        suu = (suu + 2.0 * wu * su + (wuu + fp * fp * ew) * far) / least;
+        svv = (svv + 2.0 * wv * sv + (wvv + fq * fq * ew) * far) / least;
+        suv = (suv + wu * sv + wv * su + (wuv + fp * fq * ew) * far) / least;
+    }
+    out[0] = suu;
+    out[1] = suv;
+    out[2] = svv;
+    return 0;
+}
+
+# Internal: the bounds for one piece: the box [a0, a1] x [b0, b1] inside span ku and kv. Suu, Suv, Svv, each raised
+# into the f64 at out. Returns 0, or HSB_ERR_OUT_OF_RANGE when one passes the greatest f64.
+fn _bs_piece(s: *BsplineSurface, ku, kv, a0: f64, a1: f64, b0: f64, b1: f64, out: *f64) {
+    var p = s.degree_u;
+    var q = s.degree_v;
+    var nv = s.points_v;
+    var first = (ku - p) * nv + kv - q;
+    var net: f64[4096];                         # 32 x 32 entries of 4
+    var up: f64[4356];
+    var w4 = 4 * (q + 1);                       # f64 from one row of the net to the next
+    var cells = (p + 1) * (q + 1);
+    var o: *f64 = s.ctrl + (first + (p / 2) * nv + q / 2) * 3;
+    var shifts: i64[4];
+    var sh = 0;
+    var back = 0;
+    if (s.plain == 0) {
+        sh = &shifts;
+        _bs_shifts(s, first, p, q, o, 1, sh);
+        back = 0 - shifts[0];
+    }
+    for (var i = 0; i <= p; i = i + 1) { _bs_row(s, first + i * nv, q + 1, o, sh, &net + i * w4 * 8); }
+    # size: no point is farther from o; wt: no weight is greater.
+    var size: f64 = 0.0;
+    var wt: f64 = 0.0;
+    for (var m = 0; m < cells; m = m + 1) {
+        var w: f64 = net[4 * m + 3];
+        wt = _bs_max(wt, w);
+        size = _bs_max(size, (f64_abs(net[4 * m]) + f64_abs(net[4 * m + 1]) + f64_abs(net[4 * m + 2])) / w);
+    }
+    if (size == 0.0) { return 0; }              # all of these control points are one
+    if (q > 0) { _bs_restrict(&net, p + 1, w4, q, 4, s.knots_v, kv, b0, b1); }
+    if (p > 0) { _bs_restrict(&net, q + 1, 4, p, w4, s.knots_u, ku, a0, a1); }
+    # What rounding can hide: `er` is one chain of roundings. L is nowhere farther from o than 3 size, so A is at
+    # most 4 size wt.
+    var er: f64 = f64_mul(12.0 * f64_from(p + q) + 40.0, 0x3CA0_0000_0000_0000);     # times 2^-53
+    var ew: f64 = er * wt;
+    var ea: f64 = 4.0 * size * ew;
+    var d: f64[3];
+    if (s.weights == 0) {
+        _bs_peaks(&net, p, q, 0, ea, ew, &d);
+    } else {
+        _bs_level(&net, p, q, &up);
+        _bs_peaks(&up, p + (p > 0), q + (q > 0), 1, ea, ew, &d);
+    }
+    var hu: f64 = a1 - a0;
+    var hv: f64 = b1 - b0;
+    for (var x = 0; x < 3; x = x + 1) {
+        if (d[x] != 0.0) {                      # 0 only where the degree leaves no such derivative
+            var m: f64 = _bs_per_width(f64_mul(d[x], _BS_UP40), back, hu, hv, 2 - x, x);
+            var b = load64(&m);
+            if ((b & _BS_EXP) == _BS_EXP) { return HSB_ERR_OUT_OF_RANGE; }
+            # Rounded among the subnormal numbers, where 2^-40 is less than one unit: up by two.
+            if (b < 0x0010_0000_0000_0000) { m = hisab_bits(b + 2); }
+            out[x] = _bs_max(out[x], m);
+        }
+    }
+    return 0;
+}
+
+# Internal: the stretch of span k that [t0, t1] covers, widened to at least 1/256 of the span, into the two f64 at w.
+# Returns 1, or 0 when [t0, t1] has no more than an end in common with the span (`point`: it is one parameter, and the
+# spans on both sides of it count).
+fn _bs_stretch(knots: *f64, k, t0: f64, t1: f64, w: *f64) {
+    var lo: f64 = knots[k];
+    var hi: f64 = knots[k + 1];
+    if (hi <= lo) { return 0; }
+    if (t1 < lo || hi < t0) { return 0; }
+    if (t0 < t1 && (t1 <= lo || hi <= t0)) { return 0; }
+    var a: f64 = _bs_max(lo, t0);
+    var b: f64 = hi;
+    if (t1 < hi) { b = t1; }
+    var least: f64 = (hi - lo) * 0.00390625;
+    if (b - a < least) {
+        a = _bs_max(lo, b - least);
+        if (a == lo) { b = _bs_max(b, lo + least); }
+        if (b - a < least * 0.5) {              # a span of a few f64 only
+            a = lo;
+            b = hi;
+        }
+    }
+    w[0] = a;
+    w[1] = b;
+    return 1;
+}
+
+# Internal: how many different knots strictly between t0 and t1 are repeated `p` times or more.
+fn _bs_kinks(knots: *f64, p, n, t0: f64, t1: f64) {
+    var found = 0;
+    var i = p + 1;
+    while (i < n) {
+        var t: f64 = knots[i];
+        var many = 1;
+        while (knots[i + many] == t) { many = many + 1; }
+        if (many >= p && t0 < t && t < t1) { found = found + 1; }
+        i = i + many;
+    }
+    return found;
+}
+
+# Internal: the bounds over [u0, u1] x [v0, v1], for a surface or a curve's single row (knots_u = 0), into the three
+# f64 at m. Returns 0 or an HSB_ERR_*.
+fn _bs_bend(s: *BsplineSurface, u0: f64, u1: f64, v0: f64, v1: f64, m: *f64) {
+    m[0] = 0.0;
+    m[1] = 0.0;
+    m[2] = 0.0;
+    var wu: f64[2];
+    var wv: f64[2];
+    var iu = 0;
+    var iu1 = 0;
+    wu[0] = 0.0;
+    wu[1] = 1.0;
+    if (s.knots_u != 0) {
+        iu = _bs_span(s.knots_u, s.degree_u, s.points_u, u0, BSPLINE_BEFORE);
+        iu1 = _bs_span(s.knots_u, s.degree_u, s.points_u, u1, BSPLINE_AFTER);
+    }
+    var iv0 = _bs_span(s.knots_v, s.degree_v, s.points_v, v0, BSPLINE_BEFORE);
+    var iv1 = _bs_span(s.knots_v, s.degree_v, s.points_v, v1, BSPLINE_AFTER);
+    while (iu <= iu1) {
+        var on = 1;
+        if (s.knots_u != 0) { on = _bs_stretch(s.knots_u, iu, u0, u1, &wu); }
+        for (var iv = iv0; iv <= iv1 && on == 1; iv = iv + 1) {
+            if (_bs_stretch(s.knots_v, iv, v0, v1, &wv) == 1) {
+                var e = _bs_piece(s, iu, iv, wu[0], wu[1], wv[0], wv[1], m);
+                if (e != 0) { return e; }
+            }
+        }
+        iu = iu + 1;
+    }
+    return 0;
+}
+
+# Internal: 0 when t0 <= t1 is a range inside of the knots', else the HSB_ERR_* to give.
+fn _bs_check_range(knots: *f64, p, n, t0: f64, t1: f64) {
+    if (t0 != t0 || t1 != t1 || t1 < t0) { return HSB_ERR_INVALID_INPUT; }
+    if (t0 < knots[p] || knots[n] < t1) { return HSB_ERR_OUT_OF_RANGE; }
+    return 0;
+}
+
+# An upper bound for the length of a curve's second derivative anywhere from t0 to t1, one f64 at out. A straight
+# piece from C(a) to C(b), a and b in the range, is nowhere farther from the curve between them than (b - a)^2 / 8
+# of it. It is never too small, rounding included. It can be too large: where t0 to t1 is a whole span of a curve
+# with weights by a factor of 2 to 20 or so, and by less and less as the range shrinks (the section above says why).
+# Without weights it is the longest coefficient, mostly within a few hundredths. t0 = t1 gives the bound close to
+# one place. Returns Ok(k): k is how many knots strictly inside the range are repeated `degree` times or more. There
+# the curve may have a corner, which no second derivative shows: cut the range at those knots unless the curve is
+# known to be smooth. Err(HSB_ERR_INVALID_INPUT): t1 is below t0, one of them is NaN, or the record is none.
+# Err(HSB_ERR_OUT_OF_RANGE): the range leaves the knots', or the bound passes the greatest f64. `out` is untouched
+# after an Err.
+# [measured: tests/modules_e.tcyr, group "bspline: the bound on the second derivatives"]
+#must_use
+public fn bspline_curve_second_bound(c: *BsplineCurve, t0: f64, t1: f64, out) {
+    if (c == 0 || out == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (c.ctrl == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var e = _bs_check_range(c.knots, c.degree, c.points, t0, t1);
+    if (e != 0) { return Err(e); }
+    var s: BsplineSurface;
+    _bs_of_curve(c, &s);
+    var m: f64[3];
+    e = _bs_bend(&s, 0.0, 1.0, t0, t1, &m);
+    if (e != 0) { return Err(e); }
+    store64(out, load64(&m + 16));
+    return Ok(_bs_kinks(c.knots, c.degree, c.points, t0, t1));
+}
+
+# Upper bounds for the lengths of a surface's second derivatives anywhere in the box u0 to u1, v0 to v1: three f64
+# at out, for d2S/du2, d2S/du dv and d2S/dv2. A flat triangle with its corners on the surface, whose sides span at
+# most l along u and m along v, is nowhere farther from it than (l^2 out[0] + 2 l m out[1] + m^2 out[2]) / 8, when
+# the box holds its corners' parameters (Filip, Magedson and Markot 1986). As bspline_curve_second_bound in all
+# else: never too small, closer as the box shrinks. Ok(k): k counts the knots of both directions strictly inside the
+# box at which the surface may have a crease. Its time grows with the number of knot spans in the box: each is one
+# piece of work.
+# [measured: tests/modules_e.tcyr, group "bspline: the bound on the second derivatives"]
+#must_use
+public fn bspline_surface_second_bound(s: *BsplineSurface, u0: f64, u1: f64, v0: f64, v1: f64, out) {
+    if (s == 0 || out == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (s.ctrl == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var e = _bs_check_range(s.knots_u, s.degree_u, s.points_u, u0, u1);
+    var f = _bs_check_range(s.knots_v, s.degree_v, s.points_v, v0, v1);
+    if (f == HSB_ERR_INVALID_INPUT || e == 0) { e = f; }
+    if (e != 0) { return Err(e); }
+    var m: f64[3];
+    e = _bs_bend(s, u0, u1, v0, v1, &m);
+    if (e != 0) { return Err(e); }
+    memcpy(out, &m, 24);
+    return Ok(_bs_kinks(s.knots_u, s.degree_u, s.points_u, u0, u1)
+      + _bs_kinks(s.knots_v, s.degree_v, s.points_v, v0, v1));
+}

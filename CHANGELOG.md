@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+Additive: no public name changes its meaning and no output bit moves. No toolchain move.
+
+### Added
+- **bspline: B-spline curves and surfaces, with and without weights** (`src/bspline.cyr`, a new module), asked for by nomi for the
+  exact faces of its solids ([request](docs/development/issues/2027-01-01-curved-surfaces-and-directions-of-a-curve.md)). The caller
+  keeps flat arrays of f64 and a record of them; nothing takes heap, nothing is global, and the bits are the same on every target.
+  - `bspline_curve_init`, `bspline_surface_init`: check everything once, each number in the arrays, and fill the record
+    (`BsplineCurve`, `BsplineSurface`). Any degree up to 31, any number of points and knots.
+  - `bspline_curve_derivs(c, t, side, out)`, `bspline_surface_derivs(s, u, v, side_u, side_v, out)`: the place with its first and
+    second derivatives, 9 and 18 numbers. `side` says from which side of a knot (`BSPLINE_AFTER`, `BSPLINE_BEFORE`).
+  - `bspline_curve_second_bound(c, t0, t1, out)`, `bspline_surface_second_bound(s, u0, u1, v0, v1, out)`: upper bounds for the lengths of
+    the second derivatives over a range. They say how large a flat triangle may be (Filip, Magedson and Markot 1986).
+- `tests/modules_e.tcyr`, a fifth part of the per-module suite. Expected values are formulas and exact fractions.
+- `tests/hisab.bcyr`: 7 rows for the above, registered last (`bsp_*`).
+
+### Fixed
+- `scripts/mutation-test.sh` refused to start since 3.5.0: `modules_d` was not on its list of suites. It and `modules_e` are now.
+
 ## [3.7.1] - 2027-01-01 — layered noise by another factor than 2
 
 Additive: no public name changes its meaning and no output bit moves. No toolchain move.

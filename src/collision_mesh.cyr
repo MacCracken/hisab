@@ -1,5 +1,5 @@
 # collision_mesh.cyr -- 2D convex hull, polygon triangulation, Delaunay triangulation,
-#                       half-edge mesh, island detection
+#                       half-edge mesh, island detection, a triangulation that keeps given edges
 # Usage: shipped inside dist/hisab.cyr; in-tree, include "src/collision_mesh.cyr" after what it requires
 # Requires: src/collision_core.cyr, src/error.cyr, src/vec2.cyr (stdlib resolves via cyrius.cyml [deps])
 #           (island detection reads the bodies of collision_core's `ColContact`)
@@ -1473,11 +1473,11 @@ fn _col_bi_dist(rx, ry, ax, ay, px, py) {
 }
 
 # One row of the in-circle determinant: acc += lift(u) * (v x w), with u, v, w the
-# translated points in slots (ux, uy), (vx, vy), (wx, wy).
-fn _col_bi_ic_row(acc, ux, uy, vx, vy, wx, wy) {
-    var t0 = _col_bi_slot(8);
-    var t1 = _col_bi_slot(9);
-    var t2 = _col_bi_slot(10);
+# translated points in slots (ux, uy), (vx, vy), (wx, wy), and three slots of the twelve at sb for its work.
+fn _col_bi_ic_row(sb, acc, ux, uy, vx, vy, wx, wy) {
+    var t0 = sb + 8 * _COL_BI_SLOT;
+    var t1 = sb + 9 * _COL_BI_SLOT;
+    var t2 = sb + 10 * _COL_BI_SLOT;
     _col_bi_mul(t0, vx, wy);
     _col_bi_mul(t1, wx, vy);
     _col_bi_add(t0, t0, t1, 0 - 1);
@@ -1494,17 +1494,22 @@ fn _col_bi_ic_row(acc, ux, uy, vx, vy, wx, wy) {
 # counter-clockwise.
 fn _col_bi_incircle(ax, ay, bx, by, cx, cy, px, py) {
     if (_col_bi_ready() == 0) { return 0; }
+    return _col_bi_incircle_at(_col_bi_slot(0), ax, ay, bx, by, cx, cy, px, py);
+}
+
+# Internal: _col_bi_incircle in the twelve slots at sb.
+fn _col_bi_incircle_at(sb, ax, ay, bx, by, cx, cy, px, py) {
     var e0 = _col_bi_min(_col_bi_min(_col_bi_min(_col_bi_min(4096, ax), ay), bx), by);
     e0 = _col_bi_min(_col_bi_min(_col_bi_min(_col_bi_min(e0, cx), cy), px), py);
-    var sax = _col_bi_slot(0);
-    var say = _col_bi_slot(1);
-    var sbx = _col_bi_slot(2);
-    var sby = _col_bi_slot(3);
-    var scx = _col_bi_slot(4);
-    var scy = _col_bi_slot(5);
-    var spx = _col_bi_slot(6);
-    var spy = _col_bi_slot(7);
-    var acc = _col_bi_slot(11);
+    var sax = sb;
+    var say = sb + 1 * _COL_BI_SLOT;
+    var sbx = sb + 2 * _COL_BI_SLOT;
+    var sby = sb + 3 * _COL_BI_SLOT;
+    var scx = sb + 4 * _COL_BI_SLOT;
+    var scy = sb + 5 * _COL_BI_SLOT;
+    var spx = sb + 6 * _COL_BI_SLOT;
+    var spy = sb + 7 * _COL_BI_SLOT;
+    var acc = sb + 11 * _COL_BI_SLOT;
     _col_bi_set(spx, px, e0);
     _col_bi_set(spy, py, e0);
     _col_bi_set(sax, ax, e0);
@@ -1521,10 +1526,17 @@ fn _col_bi_incircle(ax, ay, bx, by, cx, cy, px, py) {
     _col_bi_add(scy, scy, spy, 0 - 1);
     store64(acc, 0);
     store64(acc + 8, 0);
-    _col_bi_ic_row(acc, sax, say, sbx, sby, scx, scy);
-    _col_bi_ic_row(acc, sbx, sby, scx, scy, sax, say);
-    _col_bi_ic_row(acc, scx, scy, sax, say, sbx, sby);
+    _col_bi_ic_row(sb, acc, sax, say, sbx, sby, scx, scy);
+    _col_bi_ic_row(sb, acc, sbx, sby, scx, scy, sax, say);
+    _col_bi_ic_row(sb, acc, scx, scy, sax, say, sbx, sby);
     return load64(acc);
+}
+
+# Internal: _col_bi_incircle with its twelve slots (12 * _COL_BI_SLOT bytes) in this frame, for a caller that shares
+# nothing (section 8). A frame of its own, as _col_o2d_exact_stack's.
+fn _col_ic_exact_stack(ax, ay, bx, by, cx, cy, px, py) {
+    var sb: u8[28992];
+    return _col_bi_incircle_at(&sb, ax, ay, bx, by, cx, cy, px, py);
 }
 
 # Shewchuk's in-circle filter bound, (10 + 96e)e with e = 2^-53.
@@ -3351,4 +3363,928 @@ public fn detect_islands(contacts, n_contacts, n_bodies) {
     }
 
     return result;
+}
+
+# ================================================================
+# 8. A triangulation that keeps given edges and takes further points
+# ================================================================
+#
+# Asked for by nomi, which fills the faces of exact solids with triangles
+# (docs/development/issues/2027-01-01-triangles-that-keep-given-edges.md): a constrained Delaunay triangulation. Every
+# given edge is there, and every other edge is as Delaunay wants it where the given ones allow: no circle
+# through a triangle's corners holds a point that can be seen from inside the triangle, kept edges being walls.
+#
+# HOW IT IS USED. The caller gives the memory, and a record that says where the arrays in it are:
+#
+#     var m: CdtMesh;
+#     var t, words = cdt_words(most);                       # most: how many points it may come to hold
+#     var t2, e = cdt_build(&m, mem, most, &xy, n, &edges, n_edges);
+#     var t3, inside = cdt_mark_inside(&m);                 # m.inside[t] is 1 for a triangle inside of the border
+#     var t4, p = cdt_insert(&m, x, y, t);                  # a further point, in or near triangle t
+#
+# Nothing is written but that memory and the record: no heap, no global, so several threads may each work on one of
+# their own, and the memory is the caller's to give back. cdt_grow moves a triangulation to more of it.
+#
+# THE ARRAYS, all of them flat, read them as they are:
+#   xy[2 v], xy[2 v + 1]   the place of point v.
+#   corner[3 t + k]        the point at corner k of triangle t, counter-clockwise. Corner number c = 3 t + k also names
+#                          the edge across from it, from the next corner to the one after.
+#   across[c]              the corner on the other side of that edge, looking at the same edge.
+#   kept[c]                0 for a free edge, 1 for one that is kept, 3 for one that is kept and is border.
+#   inside[t]              1 when triangle t is inside of the border (after cdt_mark_inside).
+#   at[v]                  a corner that is at point v, or -1 - w when point w is at the same place and stands for both.
+# ⭐ THE OUTSIDE IS TRIANGLES TOO. Outside of each edge of the convex hull is a triangle whose third corner is the
+# point -1, infinitely far away; `inside` is 0 for it. So every edge has two sides, n places make exactly 2 n - 2
+# triangles, and a point outside of the hull is put in as one inside is. A loop over the triangles that looks at
+# `inside` never sees them; one over all triangles leaves out those with a corner of -1.
+#
+# SAME TRIANGLES EVERYWHERE. Each decision is the sign of an exact number (the predicates of section 5), so nothing
+# depends on rounding, and the triangles are the same on every target. Where four points lie on one circle both
+# diagonals are right, and the one that is there stays: which one depends on the order of the points, and on nothing
+# else.
+#
+# THE METHOD. Points go in one at a time: the triangle is cut, and the edges around the new point are turned until
+# each is Delaunay (Lawson 1977, Software for C1 surface interpolation). cdt_build first puts the points in an order
+# in which neighbours follow one another, in rounds that double in number (Amenta, Choi and Rote 2003, Incremental
+# constructions con BRIO), so that no input is a slow one. An edge is made by turning those that cross it out of its
+# way (Sloan 1993, A fast algorithm for generating constrained Delaunay triangulations, doi
+# 10.1016/0045-7949(93)90239-A), and then the edges around it are turned until they are Delaunay again. Sloan takes
+# the crossing edges from a queue and puts one that can't be turned back at its end; _cdt_clear takes them in an
+# order of which it can be proven that it ends.
+public struct CdtMesh {
+    points;
+    triangles;
+    most;
+    xy: *f64;
+    corner: *i64;
+    across: *i64;
+    kept: *i64;
+    inside: *i64;
+    at: *i64;
+    work: *i64;
+    last;
+}
+
+enum _CdtConst {
+    _CDT_KEPT = 1;                  # bits of kept[c]
+    _CDT_BORDER = 2;
+    _CDT_WAITS = 4;                 # the corner is on _cdt_settle's list; never set between two calls
+    _CDT_WORDS = 29;                # words of memory for each point
+}
+
+# Internal: the corners after and before c in its triangle, counter-clockwise.
+#inline
+fn _cdt_next(c) { return c + 1 - 3 * (c % 3 == 2); }
+#inline
+fn _cdt_prev(c) { return c - 1 + 3 * (c % 3 == 0); }
+
+# The words of memory that a triangulation of up to `most` points takes: 29 for each point.
+# Returns Ok(words). Err(HSB_ERR_INVALID_INPUT) for most < 3, Err(HSB_ERR_ALLOC) when it is more than one allocation
+# can have.
+#must_use
+public fn cdt_words(most) {
+    if (most < 3) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (most > ALLOC_MAX / 8 / _CDT_WORDS) { return Err(HSB_ERR_ALLOC); }
+    return Ok(most * _CDT_WORDS);
+}
+
+# Internal: where the arrays for `most` points are in the memory at mem.
+fn _cdt_lay(m: *CdtMesh, mem, most) {
+    m.most = most;
+    m.xy = mem;
+    m.at = mem + 16 * most;
+    m.corner = mem + 24 * most;
+    m.across = mem + 72 * most;
+    m.kept = mem + 120 * most;
+    m.inside = mem + 168 * most;
+    m.work = mem + 184 * most;
+    return 0;
+}
+
+# ---- the questions ----------------------------------------------------
+
+# Internal: on which side of the line from point a to point b point c is: 1 left, -1 right, 0 on it. Exact.
+fn _cdt_side(m: *CdtMesh, a, b, c) {
+    var p: *f64 = m.xy + 2 * a;
+    var q: *f64 = m.xy + 2 * b;
+    var r: *f64 = m.xy + 2 * c;
+    var ax: f64 = p[0];
+    var ay: f64 = p[1];
+    var bx: f64 = q[0];
+    var by: f64 = q[1];
+    var cx: f64 = r[0];
+    var cy: f64 = r[1];
+    # orient2d_sign's filter, written out: most calls end here.
+    var l: f64 = (bx - ax) * (cy - ay);
+    var k: f64 = (cx - ax) * (by - ay);
+    var det: f64 = l - k;
+    var err: f64 = f64_add(f64_mul(_COL_O2D_ERRBOUND, f64_add(f64_abs(l), f64_abs(k))), F64_TINY);
+    if (det > err) { return 1; }
+    if (det < -err) { return 0 - 1; }
+    return _col_o2d_exact_stack(ax, ay, bx, by, cx, cy);
+}
+
+# Internal: 1 when c, which is on the line through a and b, lies on b's side of a.
+fn _cdt_ahead(m: *CdtMesh, a, b, c) {
+    var p: *f64 = m.xy + 2 * a;
+    var q: *f64 = m.xy + 2 * b;
+    var r: *f64 = m.xy + 2 * c;
+    if (p[0] != q[0]) { return (p[0] < q[0]) == (p[0] < r[0]) && p[0] != r[0]; }
+    return (p[1] < q[1]) == (p[1] < r[1]) && p[1] != r[1];
+}
+
+# Internal: 1 when point d is strictly inside of the circle through a, b and c, which are counter-clockwise, and d is
+# on the other side of the edge from b to c. Exact.
+fn _cdt_in_circle(m: *CdtMesh, a, b, c, d) {
+    var p: *f64 = m.xy + 2 * a;
+    var q: *f64 = m.xy + 2 * b;
+    var r: *f64 = m.xy + 2 * c;
+    var s: *f64 = m.xy + 2 * d;
+    var ax: f64 = p[0];
+    var ay: f64 = p[1];
+    var bx: f64 = q[0];
+    var by: f64 = q[1];
+    var cx: f64 = r[0];
+    var cy: f64 = r[1];
+    var dx: f64 = s[0];
+    var dy: f64 = s[1];
+    # The four corners of a rectangle along the axes are on one circle, whatever their digits. A grid of
+    # parameters is made of them, and the filter below can't tell.
+    if (ax == bx && dx == cx && ay == cy && dy == by) { return 0; }
+    if (ay == by && dy == cy && ax == cx && dx == bx) { return 0; }
+    # _col_ic_sign's filter.
+    var adx: f64 = ax - dx;
+    var ady: f64 = ay - dy;
+    var bdx: f64 = bx - dx;
+    var bdy: f64 = by - dy;
+    var cdx: f64 = cx - dx;
+    var cdy: f64 = cy - dy;
+    var bc: f64 = bdx * cdy;
+    var cb: f64 = cdx * bdy;
+    var ca: f64 = cdx * ady;
+    var ac: f64 = adx * cdy;
+    var ab: f64 = adx * bdy;
+    var ba: f64 = bdx * ady;
+    var al: f64 = adx * adx + ady * ady;
+    var bl: f64 = bdx * bdx + bdy * bdy;
+    var cl: f64 = cdx * cdx + cdy * cdy;
+    var det: f64 = al * (bc - cb) + bl * (ca - ac) + cl * (ab - ba);
+    var pa: f64 = f64_abs(bc) + f64_abs(cb);
+    var pb: f64 = f64_abs(ca) + f64_abs(ac);
+    var pc: f64 = f64_abs(ab) + f64_abs(ba);
+    var perm: f64 = pa * al + pb * bl + pc * cl;
+    var deg2: f64 = al + bl + (cl + 1.0) + (pa + pb + pc);
+    var err: f64 = f64_add(f64_mul(_COL_ICC_ERRBOUND, perm), f64_mul(F64_TINY, deg2));
+    if (det > err) { return 1; }
+    if (det < -err) { return 0; }
+    var mid = _col_ic_adapt(ax, ay, bx, by, cx, cy, dx, dy);
+    if (mid == 2) { mid = _col_ic_exact_stack(ax, ay, bx, by, cx, cy, dx, dy); }
+    return mid > 0;
+}
+
+# Internal: 1 when the edge across from corner c has to be turned: the point behind it is inside of the circle of
+# c's triangle. A triangle with the point -1 has for its circle the open half-plane outside of its edge, so across
+# an edge that leads to -1 the question is whether the hull would be dented there, and no circle holds -1 itself.
+fn _cdt_bad(m: *CdtMesh, c) {
+    var d = m.corner[m.across[c]];
+    var a = m.corner[c];
+    if (a < 0 || d < 0) { return 0; }
+    var u = m.corner[_cdt_next(c)];
+    var v = m.corner[_cdt_prev(c)];
+    if (u < 0) { return _cdt_side(m, a, v, d) < 0; }
+    if (v < 0) { return _cdt_side(m, d, u, a) < 0; }
+    return _cdt_in_circle(m, a, u, v, d);
+}
+
+# ---- cutting and turning ----------------------------------------------
+
+# Internal: triangle t becomes (a, b, c).
+fn _cdt_set(m: *CdtMesh, t, a, b, c) {
+    m.corner[3 * t] = a;
+    m.corner[3 * t + 1] = b;
+    m.corner[3 * t + 2] = c;
+    if (a >= 0) { m.at[a] = 3 * t; }
+    if (b >= 0) { m.at[b] = 3 * t + 1; }
+    if (c >= 0) { m.at[c] = 3 * t + 2; }
+    return 0;
+}
+
+# Internal: corners c and d look at one edge, of this kind (bits of kept).
+fn _cdt_join(m: *CdtMesh, c, d, kind) {
+    m.across[c] = d;
+    m.across[d] = c;
+    m.kept[c] = (m.kept[c] & _CDT_WAITS) | kind;
+    m.kept[d] = (m.kept[d] & _CDT_WAITS) | kind;
+    return 0;
+}
+
+# Internal: turns the edge across from corner c, which is not kept. c stays at its point, and the new edge goes from
+# there to the point that was across; the triangle on the far side of it has the first point at its corner 0 too.
+# Returns that corner.
+fn _cdt_flip(m: *CdtMesh, c) {
+    var o = m.across[c];
+    var cn = _cdt_next(c);
+    var cp = _cdt_prev(c);
+    var on = _cdt_next(o);
+    var op = _cdt_prev(o);
+    var a = m.corner[c];
+    var b = m.corner[cn];
+    var d = m.corner[cp];
+    var e = m.corner[o];
+    # What lies behind the quadrilateral's sides, and of what kind they are: d-a, a-b, b-e, e-d.
+    var xda = m.across[cn];
+    var xab = m.across[cp];
+    var xbe = m.across[on];
+    var xed = m.across[op];
+    var kda = m.kept[cn] & 3;
+    var kab = m.kept[cp] & 3;
+    var kbe = m.kept[on] & 3;
+    var ked = m.kept[op] & 3;
+    # c's triangle becomes a, b, e with a where it was; the other a, e, d from its corner 0.
+    var u = o / 3;
+    m.corner[cp] = e;
+    if (b >= 0) { m.at[b] = cn; }
+    _cdt_set(m, u, a, e, d);
+    _cdt_join(m, c, xbe, kbe);
+    _cdt_join(m, cp, xab, kab);
+    _cdt_join(m, 3 * u, xed, ked);
+    _cdt_join(m, 3 * u + 1, xda, kda);
+    _cdt_join(m, cn, 3 * u + 2, 0);
+    return 3 * u;
+}
+
+# Internal: the corner at the same point in the next triangle around it, counter-clockwise; and the one before.
+fn _cdt_left(m: *CdtMesh, c) { return _cdt_next(m.across[_cdt_next(c)]); }
+fn _cdt_right(m: *CdtMesh, c) { return _cdt_prev(m.across[_cdt_prev(c)]); }
+
+# Internal: turns edges until those across from the corner c and the n - 1 after it around its point, which is new,
+# are as Delaunay wants. An edge that is turned puts one more in its place, and every turn gives the new point one
+# more neighbour for good, so there are fewer turns than points.
+fn _cdt_spread(m: *CdtMesh, c, n) {
+    while (n > 0) {
+        if ((m.kept[c] & _CDT_KEPT) == 0 && _cdt_bad(m, c) == 1) {
+            _cdt_flip(m, c);
+            n = n + 1;
+        } else {
+            c = _cdt_left(m, c);
+            n = n - 1;
+        }
+    }
+    return 0;
+}
+
+# Internal: cuts triangle t into three at its inner point p.
+fn _cdt_cut3(m: *CdtMesh, t, p) {
+    var a = m.corner[3 * t];
+    var b = m.corner[3 * t + 1];
+    var c = m.corner[3 * t + 2];
+    var xa = m.across[3 * t];
+    var xb = m.across[3 * t + 1];
+    var xc = m.across[3 * t + 2];
+    var ka = m.kept[3 * t];
+    var kb = m.kept[3 * t + 1];
+    var kc = m.kept[3 * t + 2];
+    var n = m.triangles;
+    m.triangles = n + 2;
+    m.inside[n] = m.inside[t];
+    m.inside[n + 1] = m.inside[t];
+    for (var k = 3 * n; k < 3 * n + 6; k = k + 1) { m.kept[k] = 0; }
+    _cdt_set(m, t, p, b, c);
+    _cdt_set(m, n, p, c, a);
+    _cdt_set(m, n + 1, p, a, b);
+    _cdt_join(m, 3 * t, xa, ka);
+    _cdt_join(m, 3 * n, xb, kb);
+    _cdt_join(m, 3 * n + 3, xc, kc);
+    _cdt_join(m, 3 * t + 1, 3 * n + 2, 0);
+    _cdt_join(m, 3 * n + 1, 3 * n + 5, 0);
+    _cdt_join(m, 3 * n + 4, 3 * t + 2, 0);
+    return _cdt_spread(m, 3 * t, 3);
+}
+
+# Internal: cuts both triangles at the edge across from corner c in two, at the point p on it. Both halves stay what
+# the edge was.
+fn _cdt_cut4(m: *CdtMesh, c, p) {
+    var o = m.across[c];
+    var t = c / 3;
+    var u = o / 3;
+    var kind = m.kept[c];
+    var a = m.corner[c];
+    var b = m.corner[_cdt_next(c)];
+    var d = m.corner[_cdt_prev(c)];
+    var e = m.corner[o];
+    var xda = m.across[_cdt_next(c)];
+    var xab = m.across[_cdt_prev(c)];
+    var xbe = m.across[_cdt_next(o)];
+    var xed = m.across[_cdt_prev(o)];
+    var kda = m.kept[_cdt_next(c)];
+    var kab = m.kept[_cdt_prev(c)];
+    var kbe = m.kept[_cdt_next(o)];
+    var ked = m.kept[_cdt_prev(o)];
+    var n = m.triangles;
+    m.triangles = n + 2;
+    m.inside[n] = m.inside[t];
+    m.inside[n + 1] = m.inside[u];
+    for (var k = 3 * n; k < 3 * n + 6; k = k + 1) { m.kept[k] = 0; }
+    # Around p: d a, a b, b e, e d.
+    _cdt_set(m, n, p, d, a);
+    _cdt_set(m, t, p, a, b);
+    _cdt_set(m, u, p, b, e);
+    _cdt_set(m, n + 1, p, e, d);
+    _cdt_join(m, 3 * n, xda, kda);
+    _cdt_join(m, 3 * t, xab, kab);
+    _cdt_join(m, 3 * u, xbe, kbe);
+    _cdt_join(m, 3 * n + 3, xed, ked);
+    _cdt_join(m, 3 * n + 1, 3 * t + 2, 0);
+    _cdt_join(m, 3 * t + 1, 3 * u + 2, kind);
+    _cdt_join(m, 3 * u + 1, 3 * n + 5, 0);
+    _cdt_join(m, 3 * n + 4, 3 * n + 2, kind);
+    return _cdt_spread(m, 3 * n, 4);
+}
+
+# ---- finding a place --------------------------------------------------
+
+# Internal: a triangle that holds point p, its border included, or one with the corner -1 when p is outside of the
+# hull; then p is strictly outside of that triangle's edge. Looks from triangle t on. ⭐ IT GOES STRAIGHT, from a
+# corner q of t to p, through the triangles that the line crosses. The usual walk, into whichever neighbour p is
+# nearer to, needs fewer questions and can go round in a circle for ever where edges are kept (Devillers, Pion and
+# Teillaud 2001, Walking in a triangulation). A straight line crosses a triangle once. Where it runs through points,
+# it is taken to pass them all on one side, which keeps that true.
+fn _cdt_find(m: *CdtMesh, t, p) {
+    var c = 3 * t;
+    if (m.corner[c] < 0) { c = c + 1; }
+    var q = m.corner[c];
+    # Turn about q until p is in the wedge between the edges to r (right) and l (left).
+    var r = m.corner[_cdt_next(c)];
+    if (r < 0) {
+        c = _cdt_left(m, c);                        # a triangle outside: beside it around q is one that is not
+        r = m.corner[_cdt_next(c)];
+    }
+    var l = m.corner[_cdt_prev(c)];
+    if (l < 0) {
+        c = _cdt_right(m, c);
+        l = r;
+        r = m.corner[_cdt_next(c)];
+    }
+    var on_left = 0;                                # points on the line count as left of it, or as right
+    var s = _cdt_side(m, q, r, p);
+    if (s < 0) {
+        while (s < 0) {
+            c = _cdt_right(m, c);
+            l = r;
+            r = m.corner[_cdt_next(c)];
+            if (r < 0) { return c / 3; }
+            s = _cdt_side(m, q, r, p);
+        }
+    } else {
+        s = _cdt_side(m, q, l, p);
+        while (s > 0) {
+            c = _cdt_left(m, c);
+            r = l;
+            l = m.corner[_cdt_prev(c)];
+            if (l < 0) { return c / 3; }
+            s = _cdt_side(m, q, l, p);
+        }
+        if (s == 0) { on_left = 1; }
+    }
+    while (_cdt_side(m, r, l, p) < 0) {
+        var o = m.across[c];
+        var x = m.corner[o];
+        if (x < 0) { return o / 3; }
+        s = _cdt_side(m, q, p, x);
+        if (s > 0 || (s == 0 && on_left == 1)) {
+            l = x;
+            c = _cdt_next(o);
+        } else {
+            r = x;
+            c = _cdt_prev(o);
+        }
+    }
+    return c / 3;
+}
+
+# Internal: puts the point p, whose place is in xy, into the triangulation. Returns p, or the point that is at its
+# place already.
+fn _cdt_add(m: *CdtMesh, p, near) {
+    var t = _cdt_find(m, near, p);
+    var c = 3 * t;
+    var zero = 0 - 1;
+    if (m.corner[c] >= 0 && m.corner[c + 1] >= 0 && m.corner[c + 2] >= 0) {
+        for (var k = 0; k < 3; k = k + 1) {
+            if (_cdt_side(m, m.corner[_cdt_next(c + k)], m.corner[_cdt_prev(c + k)], p) == 0) {
+                # On two edges it is at the corner that they share: k and zero are the other two, and 0 + 1 + 2 = 3.
+                if (zero >= 0) {
+                    m.last = t;
+                    return m.corner[c + 3 - k - zero];
+                }
+                zero = k;
+            }
+        }
+    }
+    if (zero < 0) { _cdt_cut3(m, t, p); } else { _cdt_cut4(m, c + zero, p); }
+    m.last = m.at[p] / 3;
+    return p;
+}
+
+# ---- an edge ----------------------------------------------------------
+
+# Internal: the first step from point a towards point b: the corner at a whose triangle the way goes through, or, when
+# the way runs along an edge from a, -1 - c for the corner c across from that edge.
+fn _cdt_first(m: *CdtMesh, a, b) {
+    var c = m.at[a];
+    var go = 1;
+    while (go == 1) {
+        var r = m.corner[_cdt_next(c)];
+        var l = m.corner[_cdt_prev(c)];
+        if (r >= 0 && l >= 0) {
+            var sr = _cdt_side(m, a, b, r);
+            if (sr == 0 && _cdt_ahead(m, a, b, r) == 1) { return 0 - 1 - _cdt_prev(c); }
+            if (sr <= 0) {
+                var sl = _cdt_side(m, a, b, l);
+                if (sl == 0 && _cdt_ahead(m, a, b, l) == 1) { return 0 - 1 - _cdt_next(c); }
+                if (sr < 0 && sl > 0) { return c; }
+            }
+        }
+        # All of a's triangles come by, and b is in the hull: one of them is the way.
+        c = _cdt_left(m, c);
+    }
+    return 0;
+}
+
+# Internal: the far end of the edge across from corner c, which has point a at its near end.
+fn _cdt_end(m: *CdtMesh, c, a) {
+    var e = m.corner[_cdt_next(c)];
+    if (e == a) { e = m.corner[_cdt_prev(c)]; }
+    return e;
+}
+
+# Internal: from the corner c at point a, where the way to b enters, through the triangles that it crosses to the
+# next point on it, which is returned; or -1 when a kept edge is in the way. With `list`, each triangle crossed puts
+# its corners on the list for _cdt_settle.
+fn _cdt_cross(m: *CdtMesh, c, a, b, list) {
+    if (list == 1) { _cdt_wait3(m, c / 3); }
+    while (1 == 1) {
+        if ((m.kept[c] & _CDT_KEPT) != 0) { return 0 - 1; }
+        var o = m.across[c];
+        if (list == 1) { _cdt_wait3(m, o / 3); }
+        var x = m.corner[o];
+        var s = _cdt_side(m, a, b, x);
+        if (s == 0) { return x; }
+        if (s > 0) { c = _cdt_next(o); } else { c = _cdt_prev(o); }
+    }
+    return 0;
+}
+
+# Internal: 1 when nothing that is kept crosses the way from a to b.
+fn _cdt_free(m: *CdtMesh, a, b) {
+    while (a != b) {
+        var c = _cdt_first(m, a, b);
+        if (c < 0) {
+            a = _cdt_end(m, 0 - 1 - c, a);
+        } else {
+            a = _cdt_cross(m, c, a, b, 0);
+            if (a < 0) { return 0; }
+        }
+    }
+    return 1;
+}
+
+# Internal: turns every edge out of the way from a to e, two points with none between them on that line and nothing
+# kept in between; c is the corner at a where the way enters. Returns the corner across from the edge a-e, which is
+# there then.
+#
+# ⭐ WHY IT ENDS. Call the points of the crossed triangles that are left of the way the upper ones: u1, u2, .., in
+# order from a to e, and those on its right the lower ones. All crossing edges go from an upper to a lower point.
+# Take an upper point u where the line of upper points, a and e included, turns right, so that the crossed region
+# has an angle below half a turn there. Then
+#   (1) some edge from u to a lower point can be turned: one where the line of u's neighbours, from the upper point
+#       before u over its lower ones to the upper one after it, turns left at the lower point. Else all of u's lower
+#       neighbours would lie in the triangle of u and its two upper neighbours, which has no point below the way;
+#   (2) each such turn takes one neighbour from u, and none is ever given to it. So u is cut off after as many turns as
+#       it had lower neighbours, and the two upper points beside it are joined: one upper point less.
+# And there is such a u as long as there is an upper point: the one farthest from the way. So the upper points go
+# one by one until a and e are joined. The line of upper points is searched as Graham's scan does, one step back
+# after each that goes, and so are the neighbours of u: no search starts again from the beginning. (For the same
+# claim, that edges can always be turned out of the way, see Bernal 1995, Inserting line segments into
+# triangulations and tetrahedralizations, NISTIR 5596.)
+fn _cdt_clear(m: *CdtMesh, c, a, e) {
+    # c: the corner at the upper point u, in the first crossed triangle that it has, so the point before it is the
+    # next corner.
+    c = _cdt_prev(c);
+    while (1 == 1) {
+        var u = m.corner[c];
+        var before = m.corner[_cdt_next(c)];
+        var d = c;
+        while (_cdt_side(m, a, e, m.corner[_cdt_prev(d)]) < 0) { d = _cdt_left(m, d); }
+        var after = m.corner[_cdt_prev(d)];
+        if (_cdt_side(m, before, u, after) >= 0) {
+            c = _cdt_prev(d);                       # u stays: its angle is half a turn or more
+            continue;
+        }
+        d = c;
+        while (m.corner[_cdt_prev(c)] != after) {
+            # Between d's triangle (u, x, l) and the next (u, l, y): does x, l, y turn left?
+            var x = m.corner[_cdt_next(d)];
+            var n = _cdt_left(m, d);
+            if (_cdt_side(m, x, m.corner[_cdt_prev(d)], m.corner[_cdt_prev(n)]) <= 0) {
+                d = n;
+                continue;
+            }
+            # The turned edge goes from x to y; the triangle that u keeps has u at its corner 2.
+            d = _cdt_flip(m, _cdt_next(d)) + 2;
+            if (x == before) { c = d; } else { d = _cdt_right(m, d); }
+        }
+        if (before == a && after == e) { return c; }
+        # On with the upper point before u, or after it where that is a.
+        var o = m.across[c];
+        if (before == a) {
+            c = _cdt_next(o);
+        } else {
+            c = _cdt_prev(o);
+            while (_cdt_side(m, a, e, m.corner[_cdt_next(c)]) < 0) { c = _cdt_right(m, c); }
+        }
+    }
+    return 0;
+}
+
+# Internal: puts the three corners of triangle t on the list of edges to look at, those that are not on it yet. The
+# list is work[1 ..], its length work[0]: no longer than there are corners, as each is on it once.
+fn _cdt_wait3(m: *CdtMesh, t) {
+    for (var c = 3 * t; c < 3 * t + 3; c = c + 1) { _cdt_wait(m, c); }
+    return 0;
+}
+fn _cdt_wait(m: *CdtMesh, c) {
+    if ((m.kept[c] & _CDT_WAITS) != 0) { return 0; }
+    m.kept[c] = m.kept[c] | _CDT_WAITS;
+    var n = m.work[0] + 1;
+    m.work[0] = n;
+    m.work[n] = c;
+    return 0;
+}
+
+# Internal: turns the edges on the list, and those around each that was turned, until all are as Delaunay wants.
+# Each turn lowers the surface that the points lifted to x^2 + y^2 span over the plane, strictly, so none comes back
+# and it ends.
+fn _cdt_settle(m: *CdtMesh) {
+    while (m.work[0] > 0) {
+        var n = m.work[0];
+        var c = m.work[n];
+        m.work[0] = n - 1;
+        m.kept[c] = m.kept[c] & 3;
+        if (m.kept[c] == 0 && _cdt_bad(m, c) == 1) {
+            var d = _cdt_flip(m, c);
+            _cdt_wait(m, c);
+            _cdt_wait(m, _cdt_prev(c));
+            _cdt_wait(m, d);
+            _cdt_wait(m, d + 1);
+        }
+    }
+    return 0;
+}
+
+# Internal: makes the way from a to b one of kept edges. Nothing kept is in between (_cdt_free).
+fn _cdt_keep(m: *CdtMesh, a, b, border) {
+    while (a != b) {
+        var c = _cdt_first(m, a, b);
+        var e = 0;
+        var turned = 0;
+        if (c < 0) {
+            c = 0 - 1 - c;
+            e = _cdt_end(m, c, a);
+        } else {
+            turned = 1;
+            m.work[0] = 0;
+            e = _cdt_cross(m, c, a, b, 1);
+            c = _cdt_clear(m, c, a, e);
+        }
+        # A piece of border given twice has the same thing on both of its sides: two outlines that share an edge.
+        var kind = ((m.kept[c] & _CDT_BORDER) ^ (border * _CDT_BORDER)) | _CDT_KEPT;
+        _cdt_join(m, c, m.across[c], kind);
+        if (turned == 1) { _cdt_settle(m); }
+        a = e;
+    }
+    return 0;
+}
+
+# ---- what a caller calls ----------------------------------------------
+
+# Internal: 1 when x and y are both finite.
+fn _cdt_finite(x: f64, y: f64) {
+    return (load64(&x) & _COL_O2D_EXPF) != _COL_O2D_EXPF && (load64(&y) & _COL_O2D_EXPF) != _COL_O2D_EXPF;
+}
+
+# Internal: how far along Hilbert's curve through a square of 2^16 by 2^16 cells the cell (x, y) is. Quarter by
+# quarter, from the whole square down: the curve takes the four in the order (0, 0), (0, 1), (1, 1), (1, 0), and in
+# the first and the last it runs with x and y exchanged, in the last also backwards along both.
+fn _cdt_hilbert(x, y) {
+    var d = 0;
+    for (var s = 15; s >= 0; s = s - 1) {
+        var bx = (x >> s) & 1;
+        var by = (y >> s) & 1;
+        d = 4 * d + ((3 * bx) ^ by);
+        if (by == 0) {
+            if (bx == 1) {
+                x = x ^ 0xFFFF;
+                y = y ^ 0xFFFF;
+            }
+            var z = x;
+            x = y;
+            y = z;
+        }
+    }
+    return d;
+}
+
+# Internal: an order for the n points in which to put them in, at work[0 .. n - 1]. Rounds first: about half of all
+# points, chosen by a hash of their number, are in the last, half of the others in the one before, and so on; and in
+# each round along Hilbert's curve, so the next place is near the last. Whole numbers decide it, the same
+# everywhere. By a radix sort: three arrays of n words in `work`, which has 6 n and more.
+fn _cdt_order(m: *CdtMesh, n) {
+    var xy: *f64 = m.xy;
+    var x0: f64 = xy[0];
+    var x1: f64 = x0;
+    var y0: f64 = xy[1];
+    var y1: f64 = y0;
+    for (var i = 1; i < n; i = i + 1) {
+        var x: f64 = xy[2 * i];
+        var y: f64 = xy[2 * i + 1];
+        if (x < x0) { x0 = x; }
+        if (x1 < x) { x1 = x; }
+        if (y < y0) { y0 = y; }
+        if (y1 < y) { y1 = y; }
+    }
+    # Halves, so that the width of the widest set is finite. Both axes by the wider one.
+    var w: f64 = x1 * 0.5 - x0 * 0.5;
+    var h: f64 = y1 * 0.5 - y0 * 0.5;
+    if (w < h) { w = h; }
+    var key: *i64 = m.work + 2 * n;
+    var from: *i64 = m.work;
+    var into: *i64 = m.work + n;
+    for (var i = 0; i < n; i = i + 1) {
+        var gx = 0;
+        var gy = 0;
+        if (w > 0.0) {
+            gx = f64_to((xy[2 * i] * 0.5 - x0 * 0.5) / w * 65535.0);
+            gy = f64_to((xy[2 * i + 1] * 0.5 - y0 * 0.5) / w * 65535.0);
+        }
+        var z = (i + 1) * 0x9E3779B97F4A7C15;       # the golden ratio's digits: an odd number without a pattern
+        z = z ^ (z >> 29);
+        var round = 31;
+        while (round > 0 && (z & 1) == 1) {
+            z = z >> 1;
+            round = round - 1;
+        }
+        key[i] = (round << 32) | _cdt_hilbert(gx, gy);
+        from[i] = i;
+    }
+    var count: i64[1024];
+    for (var pass = 0; pass < 4; pass = pass + 1) {
+        for (var i = 0; i < 1024; i = i + 1) { count[i] = 0; }
+        for (var i = 0; i < n; i = i + 1) {
+            var k = (key[i] >> (10 * pass)) & 1023;
+            count[k] = count[k] + 1;
+        }
+        var sum = 0;
+        for (var i = 0; i < 1024; i = i + 1) {
+            var many = count[i];
+            count[i] = sum;
+            sum = sum + many;
+        }
+        for (var i = 0; i < n; i = i + 1) {
+            var v = from[i];
+            var k = (key[v] >> (10 * pass)) & 1023;
+            into[count[k]] = v;
+            count[k] = count[k] + 1;
+        }
+        var swap: *i64 = from;
+        from = into;
+        into = swap;
+    }
+    return 0;
+}
+
+# Internal: puts the n points, whose places are in xy, in. 0, or HSB_ERR_DEGENERATE when all of them lie on one line.
+fn _cdt_points(m: *CdtMesh, n) {
+    _cdt_order(m, n);
+    var ord: *i64 = m.work;
+    # The first triangle: the first point, the next at another place, and the next that is not in line with both.
+    var xy: *f64 = m.xy;
+    var a = ord[0];
+    var i = 1;
+    while (i < n && xy[2 * ord[i]] == xy[2 * a] && xy[2 * ord[i] + 1] == xy[2 * a + 1]) { i = i + 1; }
+    if (i >= n) { return HSB_ERR_DEGENERATE; }
+    var b = ord[i];
+    var j = i + 1;
+    while (j < n && _cdt_side(m, a, b, ord[j]) == 0) { j = j + 1; }
+    if (j >= n) { return HSB_ERR_DEGENERATE; }
+    var c = ord[j];
+    if (_cdt_side(m, a, b, c) < 0) {
+        c = b;
+        b = ord[j];
+    }
+    m.points = n;
+    m.triangles = 4;
+    for (var t = 0; t < 4; t = t + 1) { m.inside[t] = 0; }
+    for (var k = 0; k < 12; k = k + 1) { m.kept[k] = 0; }
+    _cdt_set(m, 0, a, b, c);
+    _cdt_set(m, 1, 0 - 1, c, b);
+    _cdt_set(m, 2, 0 - 1, a, c);
+    _cdt_set(m, 3, 0 - 1, b, a);
+    _cdt_join(m, 0, 3, 0);
+    _cdt_join(m, 1, 6, 0);
+    _cdt_join(m, 2, 9, 0);
+    _cdt_join(m, 4, 11, 0);
+    _cdt_join(m, 5, 7, 0);
+    _cdt_join(m, 8, 10, 0);
+    m.last = 0;
+    for (var k = 1; k < n; k = k + 1) {
+        if (k != i && k != j) {
+            var p = ord[k];
+            var v = _cdt_add(m, p, m.last);
+            if (v != p) { m.at[p] = 0 - 1 - v; }
+        }
+    }
+    return 0;
+}
+
+# Internal: the point that stands for v: v, or the one that is at its place.
+fn _cdt_point(m: *CdtMesh, v) {
+    if (m.at[v] < 0) { return 0 - 1 - m.at[v]; }
+    return v;
+}
+
+# Makes the triangulation of n points that keeps the given edges, in memory of the caller's.
+#   m: the caller's CdtMesh.
+#   mem, most: memory of cdt_words(most) words; most is the number of points that it may come to hold, n or more.
+#   xy, n: x and y of each point, 2 n f64. They are copied.
+#   edges, n_edges: two numbers of points for each edge that has to be there, and each is border; or 0 and 0. An
+#                   edge that runs through further points becomes as many edges, and one whose two points are at one
+#                   place is none.
+# Points at one place are one point (`at` says which stands for them).
+# Returns Ok(0). m then says where the arrays are (the section above lists them): m.points is n, and m.triangles 2 n
+# - 2, less 2 for each point that is at another's place.
+# After an Err m is all 0, and there is no triangulation:
+#   HSB_ERR_INVALID_INPUT: n < 3, n > most, something missing, a coordinate that is NaN or infinite, or two edges
+#                          that cross
+#   HSB_ERR_OUT_OF_RANGE: an edge with a point that there isn't
+#   HSB_ERR_DEGENERATE: all points are on one line
+#   HSB_ERR_ALLOC: most is more than any memory holds (as cdt_words)
+# Its time grows little faster than the number of points; that of one edge with the edges in its way, and at the
+# worst, between two long arcs that face each other, with their square.
+# [measured: tests/modules_e.tcyr, groups "cdt: small sets" and "cdt: edges"; scratch cslow.cyr, 2027-01-01]
+#must_use
+public fn cdt_build(m: *CdtMesh, mem, most, xy, n, edges, n_edges) {
+    if (m == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    memset(m, 0, sizeof(CdtMesh));
+    if (mem == 0 || xy == 0 || n < 3 || n > most || n_edges < 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (edges == 0 && n_edges > 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (most > ALLOC_MAX / 8 / _CDT_WORDS) { return Err(HSB_ERR_ALLOC); }
+    for (var i = 0; i < n; i = i + 1) {
+        if (_cdt_finite(load64(xy + 16 * i), load64(xy + 16 * i + 8)) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    }
+    for (var i = 0; i < n_edges; i = i + 1) {
+        var a = load64(edges + 16 * i);
+        var b = load64(edges + 16 * i + 8);
+        if (a < 0 || a >= n || b < 0 || b >= n) { return Err(HSB_ERR_OUT_OF_RANGE); }
+    }
+    _cdt_lay(m, mem, most);
+    memcpy(m.xy, xy, 16 * n);
+    var e = _cdt_points(m, n);
+    for (var i = 0; i < n_edges && e == 0; i = i + 1) {
+        e = _cdt_edge(m, load64(edges + 16 * i), load64(edges + 16 * i + 8), 1);
+    }
+    if (e != 0) {
+        memset(m, 0, sizeof(CdtMesh));
+        return Err(e);
+    }
+    return Ok(0);
+}
+
+# Internal: keeps the edge from a to b, or returns HSB_ERR_INVALID_INPUT with nothing changed when a kept one
+# crosses it.
+fn _cdt_edge(m: *CdtMesh, a, b, border) {
+    a = _cdt_point(m, a);
+    b = _cdt_point(m, b);
+    if (_cdt_free(m, a, b) == 0) { return HSB_ERR_INVALID_INPUT; }
+    return _cdt_keep(m, a, b, border);
+}
+
+# Keeps one more edge, from point a to point b, in a triangulation from cdt_build.
+#   border: 1 when it is border, 0 when it is only to be there, as a line inside of a face at which its surface has
+#           a crease.
+# An edge that is there already becomes a kept one. A piece that is border already and is given as border once more
+# is none any more: what two outlines share has the inside on both of its sides, or on neither. As with cdt_build,
+# an edge through further points becomes as many, and one without a length is none.
+# Returns Ok(0). After an edge that is border, call cdt_mark_inside again. After an Err nothing has changed:
+#   HSB_ERR_INVALID_INPUT: a kept edge crosses it; or m is no triangulation, or border is neither 0 nor 1
+#   HSB_ERR_OUT_OF_RANGE: a or b is no point
+# [measured: tests/modules_e.tcyr, group "cdt: edges"]
+#must_use
+public fn cdt_keep_edge(m: *CdtMesh, a, b, border) {
+    if (_cdt_is(m) == 0 || (border != 0 && border != 1)) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (a < 0 || a >= m.points || b < 0 || b >= m.points) { return Err(HSB_ERR_OUT_OF_RANGE); }
+    var e = _cdt_edge(m, a, b, border);
+    if (e != 0) { return Err(e); }
+    return Ok(0);
+}
+
+# Internal: 1 when m is a record that cdt_build made.
+fn _cdt_is(m: *CdtMesh) {
+    if (m == 0) { return 0; }
+    return m.triangles > 0;
+}
+
+# Puts one more point at (x, y) into the triangulation, which stays as it should be: a kept edge that the point lies
+# on becomes two kept ones, and what was inside or outside stays so.
+#   near: a triangle to look from: the one that the point is in, where the caller knows it, or -1 for where the last
+#         point went. It decides how long the search takes, and nothing else, but which of two diagonals there is
+#         where four points are on one circle.
+# Returns Ok(v), v the number of the point: m.points as it was before, or, when a point is at (x, y) already, that
+# one's, with nothing changed. The triangles' numbers are not what they were: edges around the new point have been
+# turned.
+# After an Err nothing has changed:
+#   HSB_ERR_ALLOC: there is no room for another point (cdt_grow makes some)
+#   HSB_ERR_INVALID_INPUT: x or y is NaN or infinite, or m is no triangulation
+#   HSB_ERR_OUT_OF_RANGE: near is no triangle
+# [measured: tests/modules_e.tcyr, group "cdt: further points"]
+#must_use
+public fn cdt_insert(m: *CdtMesh, x: f64, y: f64, near) {
+    if (_cdt_is(m) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (_cdt_finite(x, y) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (near < 0 - 1 || near >= m.triangles) { return Err(HSB_ERR_OUT_OF_RANGE); }
+    var p = m.points;
+    if (p >= m.most) { return Err(HSB_ERR_ALLOC); }
+    if (near < 0) { near = m.last; }
+    m.xy[2 * p] = x;
+    m.xy[2 * p + 1] = y;
+    var v = _cdt_add(m, p, near);
+    if (v == p) { m.points = p + 1; }
+    return Ok(v);
+}
+
+# Says for each triangle whether it is inside of the border: m.inside[t] becomes 1 where an odd number of its edges
+# lies between there and far out, else 0. So a second outline inside of the first is a hole, and one in the hole an
+# island, whichever way each of them goes round. cdt_insert keeps it right; call this after cdt_build, and after
+# more border.
+# Returns Ok(k): k triangles are inside. Err(HSB_ERR_DEGENERATE): the border is open somewhere, so that nothing can
+# be said to be inside, and m.inside is 0 everywhere. Err(HSB_ERR_INVALID_INPUT): m is no triangulation.
+# [measured: tests/modules_e.tcyr, group "cdt: inside"]
+#must_use
+public fn cdt_mark_inside(m: *CdtMesh) {
+    if (_cdt_is(m) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    var n = m.triangles;
+    var start = 0;
+    for (var t = 0; t < n; t = t + 1) {
+        m.inside[t] = 0 - 1;
+        if (m.corner[3 * t] < 0 || m.corner[3 * t + 1] < 0 || m.corner[3 * t + 2] < 0) { start = t; }
+    }
+    var list: *i64 = m.work;
+    var many = 1;
+    list[0] = start;
+    m.inside[start] = 0;
+    while (many > 0) {
+        many = many - 1;
+        var t = list[many];
+        for (var c = 3 * t; c < 3 * t + 3; c = c + 1) {
+            var u = m.across[c] / 3;
+            if (m.inside[u] < 0) {
+                m.inside[u] = m.inside[t] ^ (m.kept[c] / _CDT_BORDER);
+                list[many] = u;
+                many = many + 1;
+            }
+        }
+    }
+    # Every other way to each triangle has to say the same.
+    var k = 0;
+    var open = 0;
+    for (var c = 0; c < 3 * n; c = c + 1) {
+        if ((m.inside[c / 3] ^ m.inside[m.across[c] / 3]) != m.kept[c] / _CDT_BORDER) { open = 1; }
+        if (c % 3 == 0) { k = k + m.inside[c / 3]; }
+    }
+    if (open == 1) {
+        for (var t = 0; t < n; t = t + 1) { m.inside[t] = 0; }
+        return Err(HSB_ERR_DEGENERATE);
+    }
+    return Ok(k);
+}
+
+# Moves a triangulation into other memory, with room for `most` points: cdt_words(most) words at mem, apart from the
+# memory that it is in. Everything keeps its number, and the old memory is the caller's again.
+# Returns Ok(0). After an Err nothing has changed: HSB_ERR_INVALID_INPUT when m is no triangulation, mem is 0 or
+# most is less than m.points, HSB_ERR_ALLOC as cdt_words.
+# [measured: tests/modules_e.tcyr, group "cdt: further points"]
+#must_use
+public fn cdt_grow(m: *CdtMesh, mem, most) {
+    if (_cdt_is(m) == 0) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (mem == 0 || most < m.points) { return Err(HSB_ERR_INVALID_INPUT); }
+    if (most > ALLOC_MAX / 8 / _CDT_WORDS) { return Err(HSB_ERR_ALLOC); }
+    var was: CdtMesh;
+    was = *m;
+    _cdt_lay(m, mem, most);
+    memcpy(m.xy, was.xy, 16 * was.points);
+    memcpy(m.at, was.at, 8 * was.points);
+    memcpy(m.corner, was.corner, 24 * was.triangles);
+    memcpy(m.across, was.across, 24 * was.triangles);
+    memcpy(m.kept, was.kept, 24 * was.triangles);
+    memcpy(m.inside, was.inside, 8 * was.triangles);
+    return Ok(0);
 }

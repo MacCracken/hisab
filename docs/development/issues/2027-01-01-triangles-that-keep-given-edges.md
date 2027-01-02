@@ -1,6 +1,6 @@
-# A triangulation that keeps given edges and takes further points, and which side of a plane a point is on, exactly — open
+# A triangulation that keeps given edges and takes further points, and which side of a plane a point is on, exactly — the triangulation is built
 
-**Status:** 🟡 **OPEN** (feature request). Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
+**Status:** 🟡 **PARTLY BUILT**, not released (`src/collision_mesh.cyr`, [Unreleased] in the CHANGELOG): points 1 to 3. Point 4 is open. Checked against hisab 3.7.1 (`c577ad2`, cyrius 6.7.24), 2027-01-01.
 **Filed:** 2027-01-01, by nomi 0.5.0, on the maintainer's word (nomi's plan, R5).
 **Severity:** nothing is wrong in 3.7.1, and nobody waits: nomi 0.6.0 makes the first for itself for now and drops it when a release of hisab has it. The second is wanted for nomi 0.9.0.
 
@@ -29,3 +29,37 @@ instead of proving that it ends.
 - The same triangles on every target. Four points on one circle are the normal case there and not the exception: a rule that depends on rounding would differ.
 - Tens of thousands of points in some 0.1 s.
 - Flat arrays in and out, no globals that two callers share, and memory that can be given back.
+
+## What was built
+
+In `src/collision_mesh.cyr`, beside `delaunay_2d` and `orient2d_sign`.
+
+```
+cdt_words(most)                                                 Ok(words): the memory for up to `most` points
+cdt_build(m: *CdtMesh, mem, most, xy, n, edges, n_edges)        Ok(0)
+cdt_keep_edge(m: *CdtMesh, a, b, border)                        Ok(0)
+cdt_mark_inside(m: *CdtMesh)                                    Ok(k): k triangles are inside
+cdt_insert(m: *CdtMesh, x: f64, y: f64, near)                   Ok(v): the point's number
+cdt_grow(m: *CdtMesh, mem, most)                                Ok(0)
+```
+
+Each returns a `Result`, and after an Err of any but `cdt_build` nothing has changed.
+
+| Asked | Done |
+|---|---|
+| Points, and edges that have to be there | Yes. An edge through further points becomes as many, two that cross are `HSB_ERR_INVALID_INPUT` and no triangulation. Two that meet at a point of the set don't cross. |
+| Which triangles are inside | `m.inside[t]`, after `cdt_mark_inside`. A border that is open somewhere is an error, and so is never guessed at. Two outlines may share an edge: each gives it, and both are inside. |
+| Points put in afterwards | `cdt_insert`, which keeps the edges, and `inside` too. On a kept edge it makes two. With the triangle the point is in as `near` it costs 2 µs. |
+| Flat arrays, no globals, memory that can be given back | All of it is in the caller's block, 232 bytes a point: `m.xy`, `m.corner`, `m.across`, `m.kept`, `m.inside`, `m.at`. `cdt_grow` moves it to a larger one. |
+| The same triangles on every target | One digest over 400 sets with edges and further points on x86_64, on aarch64 under qemu and on Windows under Wine. |
+| Tens of thousands of points in some 0.1 s | 32,000 points in 56 ms. nomi's case, a border of 400, two round holes of 200 and a lattice, 63,550 triangles: 57 ms. |
+| An end that is proven | Yes: the comment above `_cdt_clear` says why. 8,000 edges in the way of one, between two arcs, the worst shape found: 0.11 s. |
+
+What is different from the probe: places are f64 of any size, not whole numbers up to 2^27, and every question about them is
+answered exactly. There is no square around everything: outside of the hull are triangles with the point -1, so a loop over
+all triangles leaves out those with a corner of -1 (`inside` is 0 for them). A line that is to be kept but is no border, such as
+one along a crease of the surface, is `cdt_keep_edge(m, a, b, 0)`.
+
+Checked in Python fractions: 0 of 8,400 sets with 17,000 kept edges broke a rule, in six kinds, lattices, points on a few circles, points
+on a few lines and coordinates from 2^-1000 to 2^1000 among them.
+[measured: scratch cdt1.py, cslow.cyr, cspd.cyr, cdig.cyr, on a Ryzen 7 5800H with a load of 9 to 18, 2027-01-01]

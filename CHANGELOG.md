@@ -14,8 +14,20 @@ Additive: no public name changes its meaning and no output bit moves. No toolcha
     second derivatives, 9 and 18 numbers. `side` says from which side of a knot (`BSPLINE_AFTER`, `BSPLINE_BEFORE`).
   - `bspline_curve_second_bound(c, t0, t1, out)`, `bspline_surface_second_bound(s, u0, u1, v0, v1, out)`: upper bounds for the lengths of
     the second derivatives over a range. They say how large a flat triangle may be (Filip, Magedson and Markot 1986).
-- `tests/modules_e.tcyr`, a fifth part of the per-module suite. Expected values are formulas and exact fractions.
-- `tests/hisab.bcyr`: 7 rows for the above, registered last (`bsp_*`).
+- **collision_mesh: a constrained Delaunay triangulation that takes further points**, asked for by nomi for the faces of its solids
+  ([request](docs/development/issues/2027-01-01-triangles-that-keep-given-edges.md)). It lives in memory that the caller gives, in flat
+  arrays that a record (`CdtMesh`) names: no heap, no global. Every decision is an exact sign, so the triangles are the same on every
+  target, with four points on one circle as with any others.
+  - `cdt_words(most)`: the memory it takes, 29 words for each point.
+  - `cdt_build(m, mem, most, xy, n, edges, n_edges)`: points, and edges that have to be there. An edge through a third point becomes two;
+    two that cross are an error and no triangulation.
+  - `cdt_keep_edge(m, a, b, border)`: one more edge, as border or only as a line inside.
+  - `cdt_mark_inside(m)`: which triangles an odd number of border edges lies between and far out. Holes and islands, whichever way they go.
+  - `cdt_insert(m, x, y, near)`: one more point, with the triangulation, its kept edges and its inside as they should be.
+  - `cdt_grow(m, mem, most)`: the same triangulation in more memory.
+- `tests/modules_e.tcyr`, a fifth part of the per-module suite. Expected values are formulas and exact fractions; the triangulation has a
+  checker of its own in whole numbers.
+- `tests/hisab.bcyr`: 11 rows for the above, registered last (`bsp_*`, `cdt_*`).
 
 ### Fixed
 - `scripts/mutation-test.sh` refused to start since 3.5.0: `modules_d` was not on its list of suites. It and `modules_e` are now.

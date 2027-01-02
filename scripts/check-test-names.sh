@@ -82,7 +82,7 @@ ALLOW = {
 # [measured: scripts/check-test-names.sh on the 3.5.0 L8 tree, 2026-11-14]
 TOPLEVEL_FLOOR = 12000
 FN_FLOOR = 1600
-HARNESS_FLOOR = 10      # the eight suites (modules_d since 3.5.0), the benchmark harness and the fuzz harness
+HARNESS_FLOOR = 11      # the nine suites (modules_e after 3.7.1), the benchmark harness and the fuzz harness
 
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*$')
 TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|[0-9][0-9A-Za-z_.]*|\S')

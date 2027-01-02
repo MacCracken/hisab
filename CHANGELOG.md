@@ -31,6 +31,33 @@ Additive: no public name changes its meaning and no output bit moves. No toolcha
   checker of its own in whole numbers.
 - `tests/hisab.bcyr`: 15 rows for the above, registered last (`bsp_*`, `cdt_*`, `o3d_*`).
 
+### What they cost
+| One call | time of one core |
+|---|---:|
+| a place on a bicubic surface with all its derivatives, without and with weights | 1.3, 1.4 µs |
+| the same on a quarter of a cylinder; on a cubic curve | 0.8, 0.6 µs |
+| bounds over a small box of a bicubic surface, without and with weights | 5, 10 µs |
+| `cdt_build`: 2,000 points, scattered or a lattice | 3.6, 3.7 ms |
+| `cdt_build`: 32,000 points; a region with two round holes and 63,550 triangles | 71, 68 ms |
+| `cdt_insert`, with the triangle known | 1.0 µs |
+| `orient3d_sign`: far from the plane; four points in one plane | 51, 330 ns |
+
+The machine was busy, so read these as upper bounds.
+[measured: the bsp, cdt and o3d rows of tests/hisab.bcyr alone, least of seven runs, and scratch cspd.cyr; a Ryzen 7 5800H with a load of 14 to
+25 on 16 threads, 2027-01-01]
+
+### Verified
+- **Against exact fractions:** 5,580 places with their derivatives on 930 random surfaces; 17,280 bounds, none too small; 8,400 triangulations with
+  17,000 kept edges, every rule of a constrained Delaunay triangulation in each; 33,000 orientations, in each of the three steps.
+- **The targets:** the new suite passes on x86_64, on aarch64 under qemu and on Windows under Wine, and under cyrius 6.7.23. One digest over 4,000
+  surfaces and one over 400 triangulations are the same on all three.
+- **The tests:** of 2,587 single-operator mutants of the new lines that built, the suite caught 2,164. The other 423 were read: they change the
+  size of a work array, the order in which points go in, a margin that was derived and not tuned, or nothing.
+- **An independent review** with cases of its own, 65,000 triangulations and 540,000 orientations among them, found no wrong answer in either,
+  and four faults at the edges of the splines and two slow shapes of input in the triangulation. All are repaired and have tests.
+- Not run: the whole benchmark harness, which needs 13 GB, since other work had the machine. The new rows ran alone, so
+  `bench-history.csv` has none of them yet.
+
 ### Fixed
 - `scripts/mutation-test.sh` refused to start since 3.5.0: `modules_d` was not on its list of suites. It and `modules_e` are now.
 

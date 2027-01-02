@@ -59,7 +59,7 @@ Each returns a `Result`: Ok(0), or for a bound Ok(k), k the number of knots insi
 | The same bits everywhere | One digest over 4,000 random surfaces on x86_64, on aarch64 under qemu and on Windows under Wine. |
 | Refused, not guessed | Knots that go back or span nothing, wrong counts, a weight of 0 or below, NaN and infinity: when the record is made. Also, as out of range, weights more than 2^400 apart and magnitudes from 2^1021 on. |
 
-One bicubic place takes about 1.1 µs, on a cylinder 0.65 µs, and a bound 5 µs, with weights 10 µs.
+One bicubic place takes about 1.3 µs, one on a cylinder 0.8 µs, and a bound 5 µs, with weights 10 µs, on a busy machine.
 [measured: scratch acc.py and bnd.py against Python fractions, dig.cyr, spd.cyr on a Ryzen 7 5800H, 2027-01-01]
 
 **For nomi:** the bound holds for a box of parameters, so give the box around a triangle's three corners; where Ok(k) has a k

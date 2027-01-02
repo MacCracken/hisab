@@ -50,17 +50,17 @@ Each returns a `Result`, and after an Err of any but `cdt_build` nothing has cha
 |---|---|
 | Points, and edges that have to be there | Yes. An edge through further points becomes as many, two that cross are `HSB_ERR_INVALID_INPUT` and no triangulation. Two that meet at a point of the set don't cross. |
 | Which triangles are inside | `m.inside[t]`, after `cdt_mark_inside`. A border that is open somewhere is an error, and so is never guessed at. Two outlines may share an edge: each gives it, and both are inside. |
-| Points put in afterwards | `cdt_insert`, which keeps the edges, and `inside` too. On a kept edge it makes two. With the triangle the point is in as `near` it costs 2 µs. |
+| Points put in afterwards | `cdt_insert`, which keeps the edges, and `inside` too. On a kept edge it makes two. With the triangle the point is in as `near` it costs 1 µs. |
 | Flat arrays, no globals, memory that can be given back | All of it is in the caller's block, 232 bytes a point: `m.xy`, `m.corner`, `m.across`, `m.kept`, `m.inside`, `m.at`. `cdt_grow` moves it to a larger one. |
 | The same triangles on every target | One digest over 400 sets with edges and further points on x86_64, on aarch64 under qemu and on Windows under Wine. |
-| Tens of thousands of points in some 0.1 s | 32,000 points in 56 ms. nomi's case, a border of 400, two round holes of 200 and a lattice, 63,550 triangles: 57 ms. |
-| (found in review) | No set of points and no fan of edges is a slow one by its shape: 20,000 points on a line with one point far from it, and 20,000 edges from one point, take 0.2 s each on a busy machine. |
+| Tens of thousands of points in some 0.1 s | 32,000 points in 71 ms. nomi's case, a border of 400, two round holes of 200 and a lattice, 63,550 triangles: 68 ms. |
+| Whatever the set looks like | No set of points and no fan of edges is a slow one by its shape: 20,000 points on a line with one point far from it, and 20,000 edges from one point, take 0.2 s each on a busy machine. |
 | An end that is proven | Yes: the comment above `_cdt_clear` says why. 8,000 edges in the way of one, between two arcs, the worst shape found: 0.11 s. |
 
 `orient3d_sign` is +1 when d is on the side of the plane from which a, b, c go round counter-clockwise, the side that
 (b - a) x (c - a) points to. Shewchuk's `orient3d` has the opposite sign. All of 33,000 cases agree with Python fractions in each of its
 three steps: points nudged by units of the last place, whole numbers in one plane, coordinates from 2^-1074 to 2^1020. Where the
-answer is plain it costs 40 ns, for four points in one plane about 280 ns.
+answer is plain it costs 50 ns, for four points in one plane about 330 ns.
 
 What is different from the probe: places are f64 of any size, not whole numbers up to 2^27, and every question about them is
 answered exactly. There is no square around everything: outside of the hull are triangles with the point -1, so a loop over
@@ -69,4 +69,4 @@ one along a crease of the surface, is `cdt_keep_edge(m, a, b, 0)`.
 
 Checked in Python fractions: 0 of 8,400 sets with 17,000 kept edges broke a rule, in six kinds, lattices, points on a few circles, points
 on a few lines and coordinates from 2^-1000 to 2^1000 among them.
-[measured: scratch cdt1.py, cslow.cyr, cspd.cyr, cdig.cyr, on a Ryzen 7 5800H with a load of 9 to 18, 2027-01-01]
+[measured: scratch cdt1.py, cslow.cyr, cspd.cyr, cdig.cyr, on a Ryzen 7 5800H with a load of 9 to 25, 2027-01-01]

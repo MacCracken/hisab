@@ -28,22 +28,22 @@ Hisab owns **typed mathematical operations**. It does NOT own:
 - **Physics simulation** -- impetus
 - **Game engine** -- kiran
 
-## Current — v3.7.1
+## Current — v3.7.1 and what is unreleased
 
 **Status**:
-- Suite **17232** across eight harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
-  modules_c 2215, modules_d 2920, edge_cases 2055, abuse 2759.
-- Constant gate **616/616** (55 skipped), read exactly: hex enum members, function-local constants and
+- Suite **17479** across nine harnesses: hisab 1350, foundation 1095, modules 2996, modules_b 1842,
+  modules_c 2215, modules_d 2920, modules_e 247, edge_cases 2055, abuse 2759.
+- Constant gate **621/621** (57 skipped), read exactly: hex enum members, function-local constants and
   one-value expression comments included (floors: population 612, verified 571, enum members 156,
   globals 307).
-- Public surface **955** declarations (1181 gate probes; all 1856 non-public probes refused),
+- Public surface **973** declarations (1249 gate probes; all 1924 non-public probes refused),
   enforced since 3.3.0 by the bundle's `private` marker.
-- **573** benchmarks.
-- **38** modules in `[lib]` (37 math modules and `heap.cyr`, the allocation scope), plus the
-  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 86,797 lines, 4,489,913 B; its sidecar names 9
+- **588** benchmarks.
+- **39** modules in `[lib]` (38 math modules and `heap.cyr`, the allocation scope), plus the
+  `src/visibility.cyr` marker. Bundle `dist/hisab.cyr` 88,985 lines, 4,585,698 B; its sidecar names 9
   leaves.
 - Measurement provenance: **8** unmarked claim lines (detector false positives), the baseline; CI runs `--ratchet` on every push since 3.3.6.
-- Every public function has a comment block (906 of 906); `check-doc-blocks.sh --ratchet` fails on one without.
+- Every public function has a comment block (919 of 919); `check-doc-blocks.sh --ratchet` fails on one without.
 - Toolchain **6.7.24**, ganita **1.5.1**, sakshi **2.7.1** (a stdlib leaf since 3.4.2).
 - All gates green, `check-miscompile.sh`, `check-test-names.sh` and `check-overcommit.sh` among them
   since 3.5.0. Per-release detail is in [`CHANGELOG.md`](../../CHANGELOG.md).
